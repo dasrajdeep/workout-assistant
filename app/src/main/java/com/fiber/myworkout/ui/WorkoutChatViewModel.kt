@@ -3,11 +3,16 @@ package com.fiber.myworkout.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.fiber.myworkout.ble.GarminHrmManager
+import com.fiber.myworkout.ble.HeartRateSample
+import com.fiber.myworkout.ble.HrmUiState
+import com.fiber.myworkout.ble.TrainingSession
 import com.fiber.myworkout.data.ApiChatMessage
 import com.fiber.myworkout.data.EquipmentConfig
-import com.fiber.myworkout.data.ExerciseImageStorage
 import com.fiber.myworkout.data.ExerciseItem
 import com.fiber.myworkout.data.OpenAiRepository
+import com.fiber.myworkout.data.RemoteSyncClient
+import com.fiber.myworkout.data.SyncPayload
 import com.fiber.myworkout.data.WorkoutDay
 import com.fiber.myworkout.data.WorkoutPlan
 import com.fiber.myworkout.data.WorkoutPlanStorage
@@ -37,10 +42,23 @@ data class WorkoutChatUiState(
     val equipmentConfig: EquipmentConfig = EquipmentConfig(),
     val daysPerWeek: Int = 3,
     val resetDayOfWeek: String = "Monday",
+    val hrmState: HrmUiState = HrmUiState(),
+    val activeSession: TrainingSession? = null,
+    val isTrainingActive: Boolean = false,
+    val isTrainingPaused: Boolean = false,
+    val lastCompletedSession: TrainingSession? = null,
+    val sessionHistory: List<TrainingSession> = emptyList(),
+    val showSessionHistory: Boolean = false,
     val messages: List<ChatUiMessage> = emptyList(),
     val isGenerating: Boolean = false,
     val showChatLog: Boolean = false,
     val showSettings: Boolean = false,
+    val userProfile: com.fiber.myworkout.auth.UserProfile? = null,
+    val isSigningIn: Boolean = false,
+    val hasPassedAuthGate: Boolean = false,
+    val remoteServerUrl: String = "http://10.0.2.2:8000",
+    val isSyncing: Boolean = false,
+    val lastSyncStatus: String? = null,
     val apiKey: String = "",
     val errorMessage: String? = null
 )
@@ -144,39 +162,39 @@ private fun createDefaultWorkoutPlan(): WorkoutPlan {
                 isExpanded = true,
                 exercises = listOf(
                     ExerciseItem(
-                        name = "Base Block Bulgarian Split Squats",
+                        name = "Bulgarian Split Squats",
                         sets = "3",
                         reps = "8–10 reps/leg",
-                        equipment = "Base Blocks",
-                        notes = "Rear foot elevated on block; loop band for added load"
+                        equipment = "Bodyweight (Chair, couch, or block)",
+                        notes = "Elevate rear foot on any chair, couch, step, or block"
                     ),
                     ExerciseItem(
                         name = "Heavy Banded Romanian Deadlifts",
                         sets = "3",
                         reps = "10–12 reps",
-                        equipment = "Resistance Band",
-                        notes = "Step on band loop; hinge back at hips"
+                        equipment = "Resistance Band (or single-leg bodyweight)",
+                        notes = "Hinge hips backward; keep spine neutral"
                     ),
                     ExerciseItem(
-                        name = "Banded Deep Squats / Jump Squats",
+                        name = "Deep Bodyweight Squats / Jump Squats",
                         sets = "3",
                         reps = "12–15 reps",
-                        equipment = "Resistance Band",
-                        notes = "Explosive hip extension on the way up"
+                        equipment = "Bodyweight",
+                        notes = "Full depth, explosive extension at the top"
                     ),
                     ExerciseItem(
-                        name = "Elevated Deficit Calf Raises",
+                        name = "Elevated Calf Raises",
                         sets = "3",
                         reps = "15 reps",
-                        equipment = "Base Blocks",
-                        notes = "Balls of feet on edge of block for full stretch"
+                        equipment = "Any Step / Ledge",
+                        notes = "Balls of feet on a step, book, or ledge for full calf stretch"
                     ),
                     ExerciseItem(
-                        name = "Band Diagonal Woodchops & Plank",
+                        name = "Diagonal Woodchops & Plank",
                         sets = "3",
                         reps = "10 reps/side + 45s",
-                        equipment = "Resistance Band + Blocks",
-                        notes = "Rotational core strength and isometric stability"
+                        equipment = "Resistance Band (or floor)",
+                        notes = "Core anti-rotational strength and isometric stability"
                     )
                 )
             )
@@ -189,8 +207,10 @@ class WorkoutChatViewModel(
 ) : AndroidViewModel(application) {
 
     private val storage = WorkoutPlanStorage(application)
-    private val imageStorage = ExerciseImageStorage(application)
+    private val hrmManager = GarminHrmManager(application)
     private val repository = OpenAiRepository()
+    private val syncClient = RemoteSyncClient()
+    private val authManager = com.fiber.myworkout.auth.GoogleAuthManager(application)
     private val gson = Gson()
 
     private val _uiState = MutableStateFlow(
@@ -199,6 +219,10 @@ class WorkoutChatViewModel(
             equipmentConfig = storage.loadEquipmentConfig(),
             daysPerWeek = storage.loadDaysPerWeek(),
             resetDayOfWeek = storage.loadResetDayOfWeek(),
+            remoteServerUrl = "http://127.0.0.1:8000",
+            sessionHistory = storage.loadTrainingSessions(),
+            userProfile = storage.loadUserProfile(),
+            hasPassedAuthGate = storage.loadUserProfile() != null,
             messages = listOf(
                 ChatUiMessage(
                     sender = MessageSender.ASSISTANT,
@@ -214,15 +238,208 @@ class WorkoutChatViewModel(
         storage.saveEquipmentConfig(_uiState.value.equipmentConfig)
         storage.saveDaysPerWeek(_uiState.value.daysPerWeek)
         storage.saveResetDayOfWeek(_uiState.value.resetDayOfWeek)
+        storage.saveRemoteServerUrl(_uiState.value.remoteServerUrl)
 
-        // Preload any day that is initially open on startup
-        _uiState.value.currentPlan.days.firstOrNull { it.isExpanded }?.let { openDay ->
-            preloadDayExerciseImages(openDay)
+        // Observe Garmin HRM Dual state changes and sample heart rate during active workouts
+        viewModelScope.launch {
+            hrmManager.hrmState.collect { hrm ->
+                _uiState.update { state ->
+                    val bpm = hrm.heartRateBpm
+                    val updatedSession = if (state.isTrainingActive && state.activeSession != null && bpm != null) {
+                        state.activeSession.copy(
+                            samples = state.activeSession.samples + HeartRateSample(bpm = bpm)
+                        )
+                    } else {
+                        state.activeSession
+                    }
+                    state.copy(hrmState = hrm, activeSession = updatedSession)
+                }
+            }
         }
+    }
+
+    fun startTrainingSession() {
+        val newSession = _uiState.value.activeSession ?: TrainingSession(startTime = System.currentTimeMillis())
+        _uiState.update {
+            it.copy(
+                isTrainingActive = true,
+                isTrainingPaused = false,
+                activeSession = newSession
+            )
+        }
+        // If not connected, start connecting immediately
+        if (_uiState.value.hrmState.connectionState == com.fiber.myworkout.ble.HrmConnectionState.DISCONNECTED) {
+            connectHrm()
+        }
+    }
+
+    fun pauseTrainingSession() {
+        _uiState.update { it.copy(isTrainingPaused = true) }
+    }
+
+    fun resumeTrainingSession() {
+        _uiState.update { it.copy(isTrainingPaused = false) }
+    }
+
+    fun stopTrainingSession() {
+        val currentSession = _uiState.value.activeSession
+        val completedSession = currentSession?.copy(endTime = System.currentTimeMillis())
+
+        if (completedSession != null) {
+            storage.saveTrainingSession(completedSession)
+        }
+
+        _uiState.update {
+            it.copy(
+                isTrainingActive = false,
+                isTrainingPaused = false,
+                activeSession = null,
+                lastCompletedSession = completedSession,
+                sessionHistory = storage.loadTrainingSessions()
+            )
+        }
+
+        // When HR samples are collected, adapt the remaining days of the week based on cardiovascular strain
+        completedSession?.let { session ->
+            if (session.samples.isNotEmpty()) {
+                val avg = session.avgBpm ?: 0
+                val max = session.maxBpm ?: 0
+                val min = session.minBpm ?: 0
+                val mins = session.durationSeconds / 60
+                val secs = session.durationSeconds % 60
+                val durationStr = if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
+
+                val prompt = "TRAINING SESSION COMPLETED & HEART RATE STATS COLLECTED (Garmin HRM-Dual):\n" +
+                        "- Duration: $durationStr\n" +
+                        "- Average Heart Rate: $avg BPM\n" +
+                        "- Peak Heart Rate: $max BPM\n" +
+                        "- Min Heart Rate: $min BPM\n" +
+                        "- Total Data Samples: ${session.samples.size}\n\n" +
+                        "ACTION REQUIRED: Analyze this cardiovascular and intensity strain:\n" +
+                        "1. If average/peak HR indicates very high strain/fatigue (e.g. sustained high heart rate near threshold), dynamically adjust only the FUTURE UNCOMPLETED days of the week by slightly lowering volume/intensity, prioritizing active recovery, or adjusting rep/rest periods.\n" +
+                        "2. If heart rate was low/moderate and comfortably within aerobic recovery ranges, adjust upcoming days to progressively challenge strength and muscular endurance.\n" +
+                        "3. CRITICAL: Strictly leave any completed workouts and completed days untouched (DO NOT change or reset completed workouts).\n" +
+                        "4. Provide coaching feedback explaining how the future workouts were calibrated based on these HR stats, and return the updated WorkoutPlan JSON."
+                sendMessage(prompt)
+            }
+        }
+
+        // Trigger background sync to remote server when training session finishes
+        triggerRemoteSync()
+    }
+
+    fun updateRemoteServerUrl(url: String) {
+        val clean = url.trim()
+        storage.saveRemoteServerUrl(clean)
+        _uiState.update { it.copy(remoteServerUrl = clean) }
+    }
+
+    fun triggerRemoteSync(overrideUrl: String? = null) {
+        val serverUrl = (overrideUrl ?: _uiState.value.remoteServerUrl).trim()
+        if (serverUrl.isEmpty()) return
+
+        _uiState.update { it.copy(remoteServerUrl = serverUrl, isSyncing = true, lastSyncStatus = "Syncing...") }
+
+        viewModelScope.launch {
+            val state = _uiState.value
+            // Send all locally stored sessions that the remote database may not have yet
+            val sessionsToSync = state.sessionHistory
+            val userId = state.userProfile?.email ?: state.userProfile?.id ?: "default_user"
+            val payload = SyncPayload(
+                userId = userId,
+                workoutPlan = state.currentPlan,
+                equipmentConfig = state.equipmentConfig,
+                daysPerWeek = state.daysPerWeek,
+                resetDayOfWeek = state.resetDayOfWeek,
+                trainingSessions = sessionsToSync
+            )
+
+            val result = syncClient.sync(serverUrl, payload)
+            result.onSuccess { response ->
+                // Merge sessions from server into local history safely handling any null lists
+                val serverSessions = response.allSessions ?: emptyList()
+                val localSessions = state.sessionHistory ?: emptyList()
+                val mergedSessions = (serverSessions + localSessions)
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.startTime }
+
+                mergedSessions.forEach { storage.saveTrainingSession(it) }
+
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        sessionHistory = mergedSessions,
+                        lastSyncStatus = "Synced at ${java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault()).format(java.util.Date(response.serverTimestamp))}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        lastSyncStatus = "Sync failed: ${err.localizedMessage ?: "Network error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun signInWithGoogle() {
+        _uiState.update { it.copy(isSigningIn = true) }
+        viewModelScope.launch {
+            val result = authManager.signInWithGoogle()
+            result.onSuccess { profile ->
+                storage.saveUserProfile(profile)
+                _uiState.update {
+                    it.copy(
+                        isSigningIn = false,
+                        userProfile = profile,
+                        hasPassedAuthGate = true
+                    )
+                }
+                // Trigger sync immediately with user profile id
+                triggerRemoteSync()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSigningIn = false,
+                        errorMessage = "Google sign-in cancelled or failed: ${err.localizedMessage ?: "Unknown error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun continueAsGuest() {
+        _uiState.update { it.copy(hasPassedAuthGate = true) }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            authManager.signOut()
+            storage.saveUserProfile(null)
+            _uiState.update { it.copy(userProfile = null, hasPassedAuthGate = false) }
+        }
+    }
+
+    fun connectHrm() {
+        hrmManager.startScan()
+    }
+
+    fun disconnectHrm() {
+        hrmManager.disconnect()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        hrmManager.disconnect()
     }
 
     fun toggleChatLog(show: Boolean? = null) {
         _uiState.update { it.copy(showChatLog = show ?: !it.showChatLog) }
+    }
+
+    fun toggleSessionHistory(show: Boolean? = null) {
+        _uiState.update { it.copy(showSessionHistory = show ?: !it.showSessionHistory) }
     }
 
     fun toggleSettings(show: Boolean? = null) {
@@ -230,13 +447,10 @@ class WorkoutChatViewModel(
     }
 
     fun toggleDayExpansion(dayId: String) {
-        var newlyOpenedDay: WorkoutDay? = null
         _uiState.update { state ->
             val updatedDays = state.currentPlan.days.map { day ->
                 if (day.id == dayId) {
-                    val nextExpanded = !day.isExpanded
-                    if (nextExpanded) newlyOpenedDay = day
-                    day.copy(isExpanded = nextExpanded)
+                    day.copy(isExpanded = !day.isExpanded)
                 } else {
                     day
                 }
@@ -244,39 +458,6 @@ class WorkoutChatViewModel(
             val updatedPlan = state.currentPlan.copy(days = updatedDays)
             storage.saveWorkoutPlan(updatedPlan)
             state.copy(currentPlan = updatedPlan)
-        }
-
-        // Pre-fetch images in background for all workouts in the newly opened day
-        newlyOpenedDay?.let { day ->
-            preloadDayExerciseImages(day)
-        }
-    }
-
-    fun preloadDayExerciseImages(day: WorkoutDay) {
-        val apiKey = _uiState.value.apiKey.trim()
-        if (apiKey.isEmpty()) return
-
-        viewModelScope.launch {
-            for (exercise in day.exercises) {
-                // Skip if image is already generated and cached on disk
-                if (imageStorage.loadExerciseImage(exercise.name) != null) continue
-
-                val prompt = "Clear, instructional fitness illustration showing how to perform the calisthenics exercise: ${exercise.name}. " +
-                        "Equipment used: ${exercise.equipment}. Proper form and posture demonstration, clean athletic studio lighting, photorealistic fitness guide."
-
-                val result = repository.generateExerciseImages(
-                    apiKey = apiKey,
-                    prompt = prompt,
-                    count = 1
-                )
-
-                result.onSuccess { bytesList ->
-                    val first = bytesList.firstOrNull()
-                    if (first != null) {
-                        imageStorage.saveExerciseImage(exercise.name, first)
-                    }
-                }
-            }
         }
     }
 
@@ -329,7 +510,6 @@ class WorkoutChatViewModel(
         storage.saveEquipmentConfig(defaultEquipment)
         storage.saveDaysPerWeek(3)
         storage.saveResetDayOfWeek("Monday")
-        imageStorage.clearAllImages()
         _uiState.update {
             it.copy(
                 currentPlan = defaultPlan,
@@ -372,7 +552,6 @@ class WorkoutChatViewModel(
         }
         val clearedPlan = currentPlan.copy(days = clearedDays)
         storage.saveWorkoutPlan(clearedPlan)
-        imageStorage.clearAllImages()
         _uiState.update { it.copy(currentPlan = clearedPlan) }
 
         val prompt = "NEW TRAINING WEEK STARTING (Reset Day: $resetDay). " +
@@ -472,25 +651,30 @@ You are an expert calisthenics coach and workout designer.
 The user is following a $days-day per week home calisthenics routine.
 Current user equipment: $equipDesc.
 
-EQUIPMENT CAPABILITY & SAFETY REALISM RULES (CRITICAL):
-1. BASE BLOCKS DEFINITION:
-   - Base Blocks are low, compact elevation blocks (similar to yoga blocks).
-   - VALID Base Block exercises: Deficit push-ups (hands on blocks for deeper chest stretch), pike push-ups (hands on blocks), elevating rear foot in Bulgarian split squats, or elevating toes for calf raises.
-   - FORBIDDEN: NEVER assign hanging, pulling, or body-suspension exercises on Base Blocks. For example, NEVER assign "Inverted Rows on Base Blocks", "Pull-ups on Base Blocks", or full bar dips on blocks. A block cannot hang or support suspended pulling.
+EQUIPMENT FLEXIBILITY & REALISM RULES (CRITICAL):
+1. EQUIPMENT IS OPTIONAL & HOME-FLEXIBLE:
+   - Specific branded equipment is ALWAYS optional. Do NOT force unnatural or rigid equipment assignments.
+   - For example:
+     * Never specify "Bulgarian split squats with base blocks" — any common elevated household platform will do (chair, couch, ottoman, bed edge, stair step, or block). Simply label equipment as "Bodyweight (Chair, step, or couch)".
+     * Calf raises only require any step, stair, ledge, or flat floor.
+     * Dips can be performed on the Base Bar, parallel surfaces, between sturdy chairs, or on a bench.
+     * Deficit push-ups can use blocks, books, or standard floor push-ups.
 
-2. STRICT EQUIPMENT FEASIBILITY & OMISSION RULES:
-   - If an exercise cannot be safely, realistically, and effectively performed with the currently selected equipment ($equipDesc), you MUST OMIT IT and replace it with a feasible movement.
-   - IF BASE BAR IS UNCHECKED / MISSING:
+2. BASE BLOCKS DEFINITION:
+   - Base Blocks are low, compact elevation blocks (similar to yoga blocks).
+   - They are primarily for hands elevation in push-ups or optional foot elevation.
+   - FORBIDDEN: NEVER assign hanging, pulling, or body-suspension exercises on Base Blocks (e.g. NEVER "Inverted Rows on Base Blocks" or "Pull-ups on Base Blocks").
+
+3. STRICT EQUIPMENT FEASIBILITY & OMISSION RULES:
+   - If an exercise cannot be safely, realistically, and effectively performed without equipment that is unchecked in the user's settings ($equipDesc), OMIT IT and replace with a bodyweight or available-gear alternative.
+   - IF BASE BAR IS UNCHECKED:
      * OMIT ALL pull-ups, chin-ups, hanging knee/leg raises, and bar dips.
-     * DO NOT substitute with unrealistic alternatives like "rows on blocks".
-     * Replace with band-anchored rows (stepping on band or anchored to a door/post), bent-over band rows, reverse snow angels on the floor, floor push-ups, or floor hollow-body holds / leg flutters.
-   - IF RESISTANCE BANDS ARE UNCHECKED / MISSING:
+     * Substitute with band-anchored rows, bent-over rows, prone Y-T-W floor raises, floor push-ups, or floor hollow-body holds.
+   - IF RESISTANCE BANDS ARE UNCHECKED:
      * OMIT band-assisted exercises, band pull-aparts, face pulls, and band lat pulldowns.
      * Use bodyweight-only equivalents (e.g. scapular shrugs on bar, prone Y-T-W raises on the floor).
-   - IF BASE BLOCKS ARE UNCHECKED / MISSING:
-     * OMIT deficit push-ups or block-elevated split squats; use standard floor push-ups and floor split squats.
    - IF NO EQUIPMENT SELECTED (Pure Bodyweight):
-     * Strictly use floor and wall calisthenics (push-ups, squats, lunges, pike push-ups, planks, hollow holds, superman/Y-T-W back extensions).
+     * Strictly use floor, wall, and common home surfaces (push-ups, squats, lunges, pike push-ups, planks, hollow holds, superman/Y-T-W back extensions).
 
 CRITICAL RESPONSE FORMAT:
 Respond with TWO parts separated by the delimiter `===WORKOUT_PLAN_JSON===`:
@@ -560,16 +744,45 @@ $currentPlanJson
                     }
 
                     if (parsedPlan != null && parsedPlan.days.isNotEmpty()) {
-                        storage.saveWorkoutPlan(parsedPlan)
-                        // Workout plan has been updated by OpenAI; clear cached images of old workouts
-                        imageStorage.clearAllImages()
+                        // PRESERVE COMPLETED DAYS: Keep completed exercises, checkmarks & timestamps intact
+                        val mergedDays = parsedPlan.days.mapIndexed { index, newDay ->
+                            val existingDay = currentState.currentPlan.days.getOrNull(index)
+                            val isExistingDayCompleted = existingDay != null &&
+                                    existingDay.exercises.isNotEmpty() &&
+                                    existingDay.exercises.all { it.isCompleted }
+
+                            if (isExistingDayCompleted) {
+                                // Strictly keep the already completed day as-is
+                                existingDay
+                            } else {
+                                // For upcoming/uncompleted days, preserve any individual completed exercises if names match
+                                val updatedExercises = newDay.exercises.map { newEx ->
+                                    val match = existingDay?.exercises?.firstOrNull {
+                                        it.name.equals(newEx.name, ignoreCase = true)
+                                    }
+                                    if (match?.isCompleted == true) {
+                                        newEx.copy(
+                                            isCompleted = true,
+                                            completedAtTimestamp = match.completedAtTimestamp
+                                        )
+                                    } else {
+                                        newEx
+                                    }
+                                }
+                                newDay.copy(exercises = updatedExercises)
+                            }
+                        }
+
+                        val finalPlan = parsedPlan.copy(days = mergedDays)
+                        storage.saveWorkoutPlan(finalPlan)
+
                         _uiState.update {
                             it.copy(
                                 isGenerating = false,
-                                currentPlan = parsedPlan,
+                                currentPlan = finalPlan,
                                 messages = it.messages + ChatUiMessage(
                                     sender = MessageSender.ASSISTANT,
-                                    text = chatReply.ifEmpty { "Plan updated successfully according to your preferences!" }
+                                    text = chatReply.ifEmpty { "Future workouts adjusted based on your heart rate stats!" }
                                 )
                             )
                         }
@@ -596,7 +809,7 @@ $currentPlanJson
                     }
                 }
             }.onFailure { err ->
-                val errorMsg = "Error: ${err.localizedMessage ?: "Failed to reach OpenAI."}"
+                val errorMsg = "Error: ${err.localizedMessage ?: "Failed to reach AI service."}"
                 _uiState.update {
                     it.copy(
                         isGenerating = false,

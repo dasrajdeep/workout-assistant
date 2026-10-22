@@ -26,7 +26,7 @@ class OpenAiRepository(
     ): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("OpenAI API Key cannot be empty. Please provide a valid key."))
+            return@withContext Result.failure(IllegalArgumentException("AI API Key cannot be empty. Please provide a valid key."))
         }
 
         val requestBodyObject = ChatCompletionRequest(
@@ -63,7 +63,7 @@ class OpenAiRepository(
                 if (replyContent != null) {
                     Result.success(replyContent)
                 } else {
-                    Result.failure(IOException("Received empty response from OpenAI"))
+                    Result.failure(IOException("Received empty response from AI service"))
                 }
             }
         } catch (e: Exception) {
@@ -78,7 +78,7 @@ class OpenAiRepository(
     ): Result<List<ByteArray>> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("OpenAI API Key cannot be empty."))
+            return@withContext Result.failure(IllegalArgumentException("AI API Key cannot be empty."))
         }
 
         val requestBodyObject = ImageGenerationRequest(
@@ -135,7 +135,7 @@ class OpenAiRepository(
                     if (byteArrayList.isNotEmpty()) {
                         return@withContext Result.success(byteArrayList)
                     } else {
-                        return@withContext Result.failure(IOException("No image data returned from OpenAI."))
+                        return@withContext Result.failure(IOException("No image data returned from AI service."))
                     }
                 }
             } catch (e: Exception) {

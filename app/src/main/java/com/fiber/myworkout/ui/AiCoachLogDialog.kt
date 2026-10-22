@@ -115,7 +115,7 @@ fun AiCoachLogBottomSheet(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = "Tell OpenAI how your workouts feel to adapt your plan",
+                            text = "Tell your AI coach how your workouts feel to adapt your plan",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

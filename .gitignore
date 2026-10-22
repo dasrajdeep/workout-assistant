@@ -13,3 +13,5 @@
 .externalNativeBuild
 .cxx
 local.properties
+*.googleusercontent.com.json
+**/node_modules/

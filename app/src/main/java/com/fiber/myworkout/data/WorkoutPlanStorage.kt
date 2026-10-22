@@ -13,6 +13,58 @@ class WorkoutPlanStorage(context: Context) {
         private const val KEY_DAYS_PER_WEEK = "saved_days_per_week"
         private const val KEY_RESET_DAY_OF_WEEK = "saved_reset_day_of_week"
         private const val KEY_LAST_CHECKED_RESET_TIMESTAMP = "saved_last_checked_reset_timestamp"
+        private const val KEY_REMOTE_SERVER_URL = "saved_remote_server_url"
+        private const val KEY_TRAINING_SESSIONS_HISTORY = "saved_training_sessions_history_json"
+        private const val KEY_AUTH_USER_PROFILE = "saved_auth_user_profile_json"
+    }
+
+    fun saveUserProfile(profile: com.fiber.myworkout.auth.UserProfile?) {
+        if (profile == null) {
+            prefs.edit().remove(KEY_AUTH_USER_PROFILE).apply()
+        } else {
+            val json = gson.toJson(profile)
+            prefs.edit().putString(KEY_AUTH_USER_PROFILE, json).apply()
+        }
+    }
+
+    fun loadUserProfile(): com.fiber.myworkout.auth.UserProfile? {
+        val json = prefs.getString(KEY_AUTH_USER_PROFILE, null) ?: return null
+        return try {
+            gson.fromJson(json, com.fiber.myworkout.auth.UserProfile::class.java)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveTrainingSession(session: com.fiber.myworkout.ble.TrainingSession) {
+        val currentHistory = loadTrainingSessions().toMutableList()
+        // Replace if exists, or append at the top
+        val index = currentHistory.indexOfFirst { it.id == session.id }
+        if (index >= 0) {
+            currentHistory[index] = session
+        } else {
+            currentHistory.add(0, session)
+        }
+        val json = gson.toJson(currentHistory)
+        prefs.edit().putString(KEY_TRAINING_SESSIONS_HISTORY, json).apply()
+    }
+
+    fun loadTrainingSessions(): List<com.fiber.myworkout.ble.TrainingSession> {
+        val json = prefs.getString(KEY_TRAINING_SESSIONS_HISTORY, null) ?: return emptyList()
+        return try {
+            val type = object : com.google.gson.reflect.TypeToken<List<com.fiber.myworkout.ble.TrainingSession>>() {}.type
+            gson.fromJson(json, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveRemoteServerUrl(url: String) {
+        prefs.edit().putString(KEY_REMOTE_SERVER_URL, url.trim()).apply()
+    }
+
+    fun loadRemoteServerUrl(): String {
+        return prefs.getString(KEY_REMOTE_SERVER_URL, "http://10.0.2.2:8000") ?: "http://10.0.2.2:8000"
     }
 
     fun saveDaysPerWeek(days: Int) {

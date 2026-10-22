@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +56,17 @@ fun WorkoutChatScreen(
     val uiState by viewModel.uiState.collectAsState()
     var selectedExerciseForGuide by remember { mutableStateOf<ExerciseItem?>(null) }
     var selectedDayIdForGuide by remember { mutableStateOf<String?>(null) }
+
+    // If user has not signed in and has not chosen to continue as guest, present Google Sign-In Screen
+    if (!uiState.hasPassedAuthGate && uiState.userProfile == null) {
+        GoogleSignInScreen(
+            isSigningIn = uiState.isSigningIn,
+            errorMessage = uiState.errorMessage,
+            onSignInClick = { viewModel.signInWithGoogle() },
+            onContinueAsGuest = { viewModel.continueAsGuest() }
+        )
+        return
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -92,6 +104,13 @@ fun WorkoutChatScreen(
                 },
                 actions = {
                     // Open AI Coach Feedback & Chat Sheet
+                    // Training Session History Dialog
+                    IconButton(onClick = { viewModel.toggleSessionHistory(true) }) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = "Training Session History"
+                        )
+                    }
                     IconButton(onClick = { viewModel.toggleChatLog(true) }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Chat,
@@ -124,17 +143,37 @@ fun WorkoutChatScreen(
                 .padding(innerPadding)
                 .navigationBarsPadding()
         ) {
-            // Live Status Banner when OpenAI is thinking / adapting plan
+            // Live Status Banner when AI is thinking / adapting plan
             if (uiState.isGenerating) {
                 GeneratingStatusBar()
             }
+
+            // Live Garmin HRM-Dual Heart Rate Monitor Strip with Play / Pause / Stop Icon Buttons
+            HrmLiveBar(
+                hrmState = uiState.hrmState,
+                isTrainingActive = uiState.isTrainingActive,
+                isTrainingPaused = uiState.isTrainingPaused,
+                activeSession = uiState.activeSession,
+                onConnectClick = {
+                    if (uiState.hrmState.connectionState == com.fiber.myworkout.ble.HrmConnectionState.CONNECTED) {
+                        viewModel.disconnectHrm()
+                    } else {
+                        viewModel.connectHrm()
+                    }
+                },
+                onStartTraining = { viewModel.startTrainingSession() },
+                onPauseTraining = { viewModel.pauseTrainingSession() },
+                onResumeTraining = { viewModel.resumeTrainingSession() },
+                onStopTraining = { viewModel.stopTrainingSession() },
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
 
             // Main Interactive View: Interactive Workout Plan Card
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .weight(1f),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Interactive Workout Plan Card with Tables, Accordions & Difficulty Adjusters
@@ -160,11 +199,10 @@ fun WorkoutChatScreen(
         }
     }
 
-    // Exercise Instruction Guide Popup Dialog
+    // Exercise Instruction Guide Popup Dialog with Embedded YouTube Player
     selectedExerciseForGuide?.let { exercise ->
         ExerciseGuideDialog(
             exercise = exercise,
-            apiKey = uiState.apiKey,
             onDismiss = {
                 selectedExerciseForGuide = null
                 selectedDayIdForGuide = null
@@ -177,7 +215,7 @@ fun WorkoutChatScreen(
         )
     }
 
-    // Separate View: Schedule, Reset Day & Equipment Settings Sheet
+    // Separate View: Schedule, Reset Day, Equipment & Remote Database Settings Sheet
     if (uiState.showSettings) {
         ScheduleSettingsBottomSheet(
             currentDays = uiState.daysPerWeek,
@@ -188,6 +226,15 @@ fun WorkoutChatScreen(
             onEquipmentChange = { hasBands, hasBar, hasBlocks ->
                 viewModel.updateEquipment(hasBands, hasBar, hasBlocks)
             },
+            remoteServerUrl = uiState.remoteServerUrl,
+            onRemoteServerUrlChange = { url -> viewModel.updateRemoteServerUrl(url) },
+            onTriggerSync = { url -> viewModel.triggerRemoteSync(url) },
+            isSyncing = uiState.isSyncing,
+            lastSyncStatus = uiState.lastSyncStatus,
+            userProfile = uiState.userProfile,
+            isSigningIn = uiState.isSigningIn,
+            onSignInWithGoogle = { viewModel.signInWithGoogle() },
+            onSignOut = { viewModel.signOut() },
             onStartNewWeek = { viewModel.startNewTrainingWeek() },
             isGenerating = uiState.isGenerating,
             onDismiss = { viewModel.toggleSettings(false) }
@@ -203,6 +250,14 @@ fun WorkoutChatScreen(
                 viewModel.sendUserFeedback(feedbackText)
             },
             onDismiss = { viewModel.toggleChatLog(false) }
+        )
+    }
+
+    // Separate View: Training Session History Dialog
+    if (uiState.showSessionHistory) {
+        TrainingSessionHistoryDialog(
+            sessions = uiState.sessionHistory,
+            onDismiss = { viewModel.toggleSessionHistory(false) }
         )
     }
 }
@@ -223,7 +278,7 @@ fun GeneratingStatusBar() {
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(
-            text = "OpenAI is dynamically restructuring your workout plan...",
+            text = "AI is dynamically restructuring your workout plan...",
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onPrimaryContainer
         )
