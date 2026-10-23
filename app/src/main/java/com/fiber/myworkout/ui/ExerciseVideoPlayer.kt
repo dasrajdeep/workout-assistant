@@ -1,10 +1,10 @@
 package com.fiber.myworkout.ui
 
-import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.view.ViewGroup
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,41 +13,44 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.fiber.myworkout.data.ExerciseItem
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
+import java.net.URLEncoder
 
 @Composable
 fun ExerciseVideoPlayer(
@@ -55,30 +58,64 @@ fun ExerciseVideoPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val videoId = remember(exercise.name) { getYouTubeVideoId(exercise.name) }
-    var playbackError by remember { mutableStateOf<String?>(null) }
-    var isBuffering by remember { mutableStateOf(true) }
+    val curated = remember(exercise.name) { getCuratedExerciseMedia(exercise.name) }
 
-    fun openInYouTubeApp() {
-        val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId"))
-        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId"))
+    fun openSearch() {
+        val query = "${exercise.name} calisthenics form tutorial"
+        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+        val appIntent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage("com.google.android.youtube")
+            putExtra("query", query)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val webIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.youtube.com/results?search_query=$encodedQuery")
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
         try {
             context.startActivity(appIntent)
-        } catch (_: ActivityNotFoundException) {
-            context.startActivity(webIntent)
+        } catch (_: Exception) {
+            try {
+                context.startActivity(webIntent)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun openSpecificVideo(videoId: String) {
+        val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId")).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        try {
+            context.startActivity(appIntent)
+        } catch (_: Exception) {
+            try {
+                context.startActivity(webIntent)
+            } catch (_: Exception) {}
         }
     }
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Embedded Native YouTube Player View (16:9 widescreen)
+        // High-Quality Visual Demonstration Card with Play Action
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f),
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable {
+                    if (curated.verifiedVideoId != null) {
+                        openSpecificVideo(curated.verifiedVideoId)
+                    } else {
+                        openSearch()
+                    }
+                },
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -86,107 +123,117 @@ fun ExerciseVideoPlayer(
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black),
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                if (playbackError == null) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            YouTubePlayerView(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                                lifecycleOwner.lifecycle.addObserver(this)
-                                enableAutomaticInitialization = false
-
-                                // In android-youtube-player v13, IFramePlayerOptions.Builder requires context
-                                val options = IFramePlayerOptions.Builder(ctx)
-                                    .controls(1)
-                                    .rel(0)
-                                    .ivLoadPolicy(3)
-                                    .fullscreen(0)
-                                    .build()
-
-                                initialize(
-                                    youTubePlayerListener = object : AbstractYouTubePlayerListener() {
-                                        override fun onReady(youTubePlayer: YouTubePlayer) {
-                                            isBuffering = false
-                                            youTubePlayer.loadVideo(videoId, 0f)
-                                        }
-
-                                        override fun onError(
-                                            youTubePlayer: YouTubePlayer,
-                                            error: PlayerConstants.PlayerError
-                                        ) {
-                                            isBuffering = false
-                                            playbackError = "Playback restricted by YouTube ($error)"
-                                        }
-                                    },
-                                    handleNetworkEvents = true,
-                                    playerOptions = options
-                                )
-                            }
-                        },
-                        update = { playerView ->
-                            playerView.getYouTubePlayerWhenReady(object : com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.YouTubePlayerCallback {
-                                override fun onYouTubePlayer(youTubePlayer: YouTubePlayer) {
-                                    youTubePlayer.loadVideo(videoId, 0f)
-                                }
-                            })
-                        },
-                        onRelease = { playerView ->
-                            lifecycleOwner.lifecycle.removeObserver(playerView)
-                            playerView.release()
-                        }
+                // High-resolution preview: uses verified YouTube thumbnail or styled fitness backdrop
+                if (curated.thumbnailUrl != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(curated.thumbnailUrl)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = "${exercise.name} form preview",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
-
-                    if (isBuffering) {
-                        CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
                 } else {
-                    // Fallback UI when YouTube blocks embedder origins in emulator
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = "Playback restricted by YouTube in embedded view",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.size(10.dp))
-                        OutlinedButton(onClick = { openInYouTubeApp() }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primaryContainer,
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    )
+                                )
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Watch on YouTube", style = MaterialTheme.typography.labelSmall)
+                    )
+                }
+
+                // Dark gradient overlay for readability
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Black.copy(alpha = 0.25f),
+                                    Color.Black.copy(alpha = 0.65f)
+                                )
+                            )
+                        )
+                )
+
+                // Center Play Button & Channel label
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Red.copy(alpha = 0.95f),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.size(54.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play Form Tutorial",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
                         }
                     }
+
+                    if (curated.channelName != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color.Black.copy(alpha = 0.75f)
+                        ) {
+                            Text(
+                                text = "Tutorial: ${curated.channelName}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                ),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Top Badge
+                Surface(
+                    shape = RoundedCornerShape(bottomEnd = 8.dp),
+                    color = Color.Black.copy(alpha = 0.8f),
+                    modifier = Modifier.align(Alignment.TopStart)
+                ) {
+                    Text(
+                        text = if (curated.verifiedVideoId != null) "Verified Guide" else "Dynamic Search",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                 }
             }
         }
 
-        // Action Row: Clean Title + Compact Open in YouTube Icon Button
+        // Action Row: Search for full tutorial + Open button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
                 Icon(
                     imageVector = Icons.Default.PlayCircle,
                     contentDescription = null,
@@ -195,48 +242,131 @@ fun ExerciseVideoPlayer(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Form Demonstration Video",
+                    text = "Tap video to watch form tutorial",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            // Compact icon button to launch in YouTube app if desired
-            IconButton(
-                onClick = { openInYouTubeApp() },
-                modifier = Modifier.size(32.dp)
+            // Quick button to search all top tutorials on YouTube
+            OutlinedButton(
+                onClick = { openSearch() },
+                shape = RoundedCornerShape(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = "Open in YouTube",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search YouTube",
+                    modifier = Modifier.size(14.dp)
                 )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Search Videos", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
 }
 
+data class CuratedMedia(
+    val verifiedVideoId: String?,
+    val channelName: String?,
+    val thumbnailUrl: String?
+)
+
 /**
- * Concise, verified technique videos and tutorials.
+ * Maps exercises to verified, active instructional video guides from reputable calisthenics channels.
+ * If an exercise is not in the curated list, it falls back to null, which enables dynamic exact-match search.
  */
-fun getYouTubeVideoId(exerciseName: String): String {
+fun getCuratedExerciseMedia(exerciseName: String): CuratedMedia {
     val name = exerciseName.lowercase().trim()
     return when {
-        name.contains("pull-up") || name.contains("chin-up") -> "eGo4IYlbE5g" // FitnessFAQs Perfect Pull-up
-        name.contains("dip") -> "2z8JmcrW-As" // Calisthenicmovement Perfect Dips
-        name.contains("deficit push-up") -> "WqK890t685g" // Deficit push-up form
-        name.contains("push-up") -> "IODxDxX7oi4" // Calisthenicmovement Perfect Push-up
-        name.contains("row") -> "dvkIaarnf0g" // Inverted row / Bodyweight row
-        name.contains("pike push-up") || name.contains("handstand") -> "sposDXWEB0A" // Pike push-up tutorial
-        name.contains("l-sit") || name.contains("tuck") -> "YdAq-dQ_pLE" // L-sit progression tutorial
-        name.contains("bulgarian") || name.contains("split squat") -> "2C-uNgKwPLE" // Bulgarian split squat form
-        name.contains("squat") -> "gcNh17Ckjgg" // Squat technique guide
-        name.contains("deadlift") || name.contains("hinge") -> "Xqk4y4z9s0E" // Banded RDL / Hip Hinge
-        name.contains("knee raise") || name.contains("leg raise") -> "hdng3Nm1x_E" // Hanging leg/knee raise
-        name.contains("face pull") || name.contains("pulldown") -> "V8dZ3pBc1gA" // Face pulls / Banded pulling
-        name.contains("calf") -> "gwLzMXqqEHY" // Calf raises
-        name.contains("plank") || name.contains("core") -> "ASdvN_XEl_c" // Proper plank form
-        else -> "eGo4IYlbE5g"
+        name.contains("pull-up") || name.contains("chin-up") -> CuratedMedia(
+            verifiedVideoId = "eGo4IYlbE5g",
+            channelName = "FitnessFAQs (1.5M+ views)",
+            thumbnailUrl = "https://i.ytimg.com/vi/eGo4IYlbE5g/hqdefault.jpg"
+        )
+        name.contains("dip") -> CuratedMedia(
+            verifiedVideoId = "2z8JmcrW-As",
+            channelName = "Calisthenicmovement",
+            thumbnailUrl = "https://i.ytimg.com/vi/2z8JmcrW-As/hqdefault.jpg"
+        )
+        name.contains("deficit push-up") -> CuratedMedia(
+            verifiedVideoId = "WqK890t685g",
+            channelName = "Deficit Push-Up Tutorial",
+            thumbnailUrl = "https://i.ytimg.com/vi/WqK890t685g/hqdefault.jpg"
+        )
+        name.contains("push-up") -> CuratedMedia(
+            verifiedVideoId = "IODxDxX7oi4",
+            channelName = "Calisthenicmovement",
+            thumbnailUrl = "https://i.ytimg.com/vi/IODxDxX7oi4/hqdefault.jpg"
+        )
+        name.contains("inverted row") || (name.contains("row") && !name.contains("snow")) -> CuratedMedia(
+            verifiedVideoId = "dvkIaarnf0g",
+            channelName = "Bodyweight Inverted Rows",
+            thumbnailUrl = "https://i.ytimg.com/vi/dvkIaarnf0g/hqdefault.jpg"
+        )
+        name.contains("pike push-up") || name.contains("handstand") -> CuratedMedia(
+            verifiedVideoId = "sposDXWEB0A",
+            channelName = "Pike Push-Up Tutorial",
+            thumbnailUrl = "https://i.ytimg.com/vi/sposDXWEB0A/hqdefault.jpg"
+        )
+        name.contains("l-sit") || name.contains("tuck") -> CuratedMedia(
+            verifiedVideoId = "IUZJoSP66HI",
+            channelName = "Antranik (Floor L-Sit Progression Guide)",
+            thumbnailUrl = "https://i.ytimg.com/vi/IUZJoSP66HI/hqdefault.jpg"
+        )
+        name.contains("bulgarian") || name.contains("split squat") -> CuratedMedia(
+            verifiedVideoId = "2C-uNgKwPLE",
+            channelName = "Bulgarian Split Squat Form",
+            thumbnailUrl = "https://i.ytimg.com/vi/2C-uNgKwPLE/hqdefault.jpg"
+        )
+        name.contains("squat") -> CuratedMedia(
+            verifiedVideoId = "gcNh17Ckjgg",
+            channelName = "Squat Technique Guide",
+            thumbnailUrl = "https://i.ytimg.com/vi/gcNh17Ckjgg/hqdefault.jpg"
+        )
+        name.contains("deadlift") || name.contains("hinge") -> CuratedMedia(
+            verifiedVideoId = "Xqk4y4z9s0E",
+            channelName = "Banded RDL / Hinge Tutorial",
+            thumbnailUrl = "https://i.ytimg.com/vi/Xqk4y4z9s0E/hqdefault.jpg"
+        )
+        name.contains("knee raise") || name.contains("leg raise") -> CuratedMedia(
+            verifiedVideoId = "hdng3Nm1x_E",
+            channelName = "Hanging Knee / Leg Raises",
+            thumbnailUrl = "https://i.ytimg.com/vi/hdng3Nm1x_E/hqdefault.jpg"
+        )
+        name.contains("face pull") -> CuratedMedia(
+            verifiedVideoId = "V8dZ3pBc1gA",
+            channelName = "Band Face Pulls Tutorial",
+            thumbnailUrl = "https://i.ytimg.com/vi/V8dZ3pBc1gA/hqdefault.jpg"
+        )
+        name.contains("hollow body") -> CuratedMedia(
+            verifiedVideoId = "44ScXWFaVBs",
+            channelName = "Hollow Body Hold Technique",
+            thumbnailUrl = "https://i.ytimg.com/vi/44ScXWFaVBs/hqdefault.jpg"
+        )
+        name.contains("superman") -> CuratedMedia(
+            verifiedVideoId = "z6PJMT2y8GQ",
+            channelName = "Superman Exercise Form",
+            thumbnailUrl = "https://i.ytimg.com/vi/z6PJMT2y8GQ/hqdefault.jpg"
+        )
+        name.contains("woodchop") -> CuratedMedia(
+            verifiedVideoId = "pAplQXk3dkU",
+            channelName = "Diagonal Woodchops Form",
+            thumbnailUrl = "https://i.ytimg.com/vi/pAplQXk3dkU/hqdefault.jpg"
+        )
+        name.contains("calf") -> CuratedMedia(
+            verifiedVideoId = "gwLzMXqqEHY",
+            channelName = "Deficit Calf Raises Tutorial",
+            thumbnailUrl = "https://i.ytimg.com/vi/gwLzMXqqEHY/hqdefault.jpg"
+        )
+        name.contains("plank") -> CuratedMedia(
+            verifiedVideoId = "ASdvN_XEl_c",
+            channelName = "Perfect Plank Form",
+            thumbnailUrl = "https://i.ytimg.com/vi/ASdvN_XEl_c/hqdefault.jpg"
+        )
+        else -> CuratedMedia(
+            verifiedVideoId = null,
+            channelName = null,
+            thumbnailUrl = null
+        )
     }
 }

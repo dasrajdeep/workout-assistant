@@ -17,6 +17,7 @@ import {
   Settings2,
   ShieldCheck,
   Sparkles,
+  Target,
   WifiOff,
 } from 'lucide-react'
 import {
@@ -29,6 +30,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import MuscleGroupsView from './MuscleGroupsView'
 
 type Exercise = {
   id: string
@@ -38,6 +40,7 @@ type Exercise = {
   equipment: string
   notes?: string
   isCompleted?: boolean
+  completedAtTimestamp?: number | null
 }
 
 type WorkoutDay = {
@@ -108,14 +111,17 @@ declare global {
   }
 }
 
-type View = 'Overview' | 'Workout plan' | 'Sessions' | 'Equipment'
+type View = 'Overview' | 'Workout plan' | 'Muscle groups' | 'Sessions' | 'Equipment'
 
 const apiBase = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '')
 const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
 let googleIdentityInitialized = false
+// Exercises are often ticked off just after the session is stopped.
+const COMPLETION_GRACE_MS = 2 * 60 * 1000
 const views: { name: View; icon: typeof LayoutDashboard }[] = [
   { name: 'Overview', icon: LayoutDashboard },
   { name: 'Workout plan', icon: Dumbbell },
+  { name: 'Muscle groups', icon: Target },
   { name: 'Sessions', icon: BarChart3 },
   { name: 'Equipment', icon: Settings2 },
 ]
@@ -242,6 +248,13 @@ function App() {
   const latestSession = sessions[0]
   const selectedSession = sessions.find((session) => session.id === selectedSessionId) ?? sessions[0]
   const heartRateSamples = [...(selectedSession?.samples ?? [])].sort((left, right) => left.timestamp - right.timestamp)
+  const sessionEnd = selectedSession ? (selectedSession.endTime ?? heartRateSamples[heartRateSamples.length - 1]?.timestamp ?? selectedSession.startTime) : 0
+  const completedDuringSession = selectedSession
+    ? (plan?.days ?? [])
+        .flatMap((day) => day.exercises.map((exercise) => ({ exercise, dayTitle: day.dayTitle })))
+        .filter(({ exercise }) => exercise.completedAtTimestamp != null && exercise.completedAtTimestamp >= selectedSession.startTime && exercise.completedAtTimestamp <= sessionEnd + COMPLETION_GRACE_MS)
+        .sort((left, right) => left.exercise.completedAtTimestamp! - right.exercise.completedAtTimestamp!)
+    : []
   const averageBpm = sessions.length
     ? Math.round(sessions.reduce((sum, session) => sum + (session.avgBpm ?? 0), 0) / sessions.filter((session) => session.avgBpm != null).length) || null
     : null
@@ -321,7 +334,7 @@ function App() {
             <div>
               <div className="eyebrow"><span className="eyebrow-line" /> TRAINING LOG <span className="eyebrow-date">{new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric' }).format(new Date())}</span></div>
               <h1>{view === 'Overview' ? <>Make every<br /><em>rep count.</em></> : view}</h1>
-              <p className="heading-subtitle">{view === 'Overview' ? 'Your training, at a glance.' : view === 'Workout plan' ? 'Your current routine and daily focus.' : view === 'Sessions' ? 'A record of the work you have put in.' : 'The tools you have ready to train.'}</p>
+              <p className="heading-subtitle">{view === 'Overview' ? 'Your training, at a glance.' : view === 'Workout plan' ? 'Your current routine and daily focus.' : view === 'Muscle groups' ? 'Your exercises, grouped by the muscles they train.' : view === 'Sessions' ? 'A record of the work you have put in.' : 'The tools you have ready to train.'}</p>
             </div>
             <div className="identity-chip"><span>GOOGLE ACCOUNT</span><strong>{profile.email}</strong></div>
           </section>
@@ -365,7 +378,9 @@ function App() {
               {plan.days.map((day, index) => <div className="workout-day" key={day.id}><div className="workout-day-heading"><span className="day-index">0{index + 1}</span><div><h3>{day.dayTitle}</h3><p>{day.focus || 'Training day'}</p></div><span className="day-exercise-count">{day.exercises.length} <span>exercises</span></span></div><div className="exercise-list">{day.exercises.map((exercise) => <div className="exercise-row" key={exercise.id}><span className={`exercise-check ${exercise.isCompleted ? 'done' : ''}`}>{exercise.isCompleted && <Check size={13} />}</span><div className="exercise-copy"><strong>{exercise.name}</strong><span>{exercise.equipment}{exercise.notes ? ` · ${exercise.notes}` : ''}</span></div><span className="exercise-prescription">{exercise.sets} <i>×</i> {exercise.reps}</span></div>)}</div></div>)}</> : <EmptyState loading={loading} error={error} title="No workout plan found" copy="Once a plan has been synced from the mobile app, its days and exercises will appear here." onRetry={() => void loadData(authToken)} />}
           </section>}
 
-          {view === 'Sessions' && <section className="panel table-panel"><div className="panel-header"><div><div className="panel-kicker">TRAINING HISTORY</div><h2>All sessions <span className="heading-count">{sessions.length}</span></h2></div><span className="panel-range"><HeartPulse size={14} /> HEART RATE SUMMARY</span></div>{sessions.length ? <><div className="hr-chart-header"><div><div className="panel-kicker">HEART RATE TIMELINE</div><h3>{selectedSession ? dateLabel(selectedSession.startTime) : 'Select a session'}</h3></div><label className="session-picker"><span>SESSION</span><select value={selectedSession?.id ?? ''} onChange={(event) => setSelectedSessionId(event.target.value)} aria-label="Choose a session to graph">{sessions.map((session) => <option key={session.id} value={session.id}>{dateLabel(session.startTime)} · {timeLabel(session.startTime)}</option>)}</select></label></div>{heartRateSamples.length ? <><div className="hr-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={heartRateSamples} margin={{ top: 12, right: 15, bottom: 2, left: 0 }}><CartesianGrid stroke="#edf0ea" vertical={false} /><XAxis dataKey="timestamp" type="number" domain={['dataMin', 'dataMax']} tickFormatter={(timestamp: number) => timeLabel(timestamp)} tick={{ fill: '#929c94', fontSize: 9 }} axisLine={false} tickLine={false} minTickGap={35} /><YAxis domain={['dataMin - 8', 'dataMax + 8']} tick={{ fill: '#929c94', fontSize: 9 }} axisLine={false} tickLine={false} width={36} /><Tooltip labelFormatter={(timestamp) => timeLabel(Number(timestamp))} formatter={(value) => [`${value} bpm`, 'Heart rate']} contentStyle={{ border: '1px solid #e6e9e2', borderRadius: 5, fontSize: 11 }} /><ReferenceLine y={selectedSession?.avgBpm ?? undefined} stroke="#c58c70" strokeDasharray="4 4" label={{ value: 'AVG', position: 'insideTopRight', fill: '#a57962', fontSize: 9 }} /><Line type="monotone" dataKey="bpm" name="Heart rate" stroke="#347b5c" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: '#347b5c', stroke: '#fff', strokeWidth: 2 }} connectNulls /></LineChart></ResponsiveContainer></div><div className="hr-chart-stats"><span><strong>{heartRateSamples.length}</strong> samples</span><span><strong>{selectedSession?.minBpm ?? Math.min(...heartRateSamples.map((sample) => sample.bpm))}</strong> bpm low</span><span><strong>{selectedSession?.avgBpm ?? '--'}</strong> bpm average</span><span><strong>{selectedSession?.maxBpm ?? Math.max(...heartRateSamples.map((sample) => sample.bpm))}</strong> bpm peak</span></div></> : <div className="hr-chart-empty"><HeartPulse size={18} /><span>No heart-rate samples were stored for this session.</span></div>}<div className="table-scroll"><table><thead><tr><th>DATE</th><th>SESSION</th><th>DURATION</th><th>AVG BPM</th><th>PEAK BPM</th><th>SAMPLES</th></tr></thead><tbody>{sessions.map((session) => <tr key={session.id} className={selectedSession?.id === session.id ? 'selected-session-row' : ''} onClick={() => setSelectedSessionId(session.id)}><td><strong>{dateLabel(session.startTime)}</strong><span className="table-time">{timeLabel(session.startTime)}</span></td><td><span className="session-type"><Activity size={15} /> Workout</span></td><td>{durationLabel(session)}</td><td>{session.avgBpm ?? '--'} <span className="bpm-unit">bpm</span></td><td>{session.maxBpm ?? '--'} <span className="bpm-unit">bpm</span></td><td>{session.sampleCount}</td></tr>)}</tbody></table></div></> : <EmptyState loading={loading} error={error} title="No sessions recorded" copy="Completed sessions synced from the mobile app will appear in your training history." onRetry={() => void loadData(authToken)} />}</section>}
+          {view === 'Sessions' && <section className="panel table-panel"><div className="panel-header"><div><div className="panel-kicker">TRAINING HISTORY</div><h2>All sessions <span className="heading-count">{sessions.length}</span></h2></div><span className="panel-range"><HeartPulse size={14} /> HEART RATE SUMMARY</span></div>{sessions.length ? <><div className="hr-chart-header"><div><div className="panel-kicker">HEART RATE TIMELINE</div><h3>{selectedSession ? dateLabel(selectedSession.startTime) : 'Select a session'}</h3></div><label className="session-picker"><span>SESSION</span><select value={selectedSession?.id ?? ''} onChange={(event) => setSelectedSessionId(event.target.value)} aria-label="Choose a session to graph">{sessions.map((session) => <option key={session.id} value={session.id}>{dateLabel(session.startTime)} · {timeLabel(session.startTime)}</option>)}</select></label></div>{heartRateSamples.length ? <><div className="hr-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={heartRateSamples} margin={{ top: 12, right: 15, bottom: 2, left: 0 }}><CartesianGrid stroke="#edf0ea" vertical={false} /><XAxis dataKey="timestamp" type="number" domain={['dataMin', 'dataMax']} tickFormatter={(timestamp: number) => timeLabel(timestamp)} tick={{ fill: '#929c94', fontSize: 9 }} axisLine={false} tickLine={false} minTickGap={35} /><YAxis domain={['dataMin - 8', 'dataMax + 8']} tick={{ fill: '#929c94', fontSize: 9 }} axisLine={false} tickLine={false} width={36} /><Tooltip labelFormatter={(timestamp) => timeLabel(Number(timestamp))} formatter={(value) => [`${value} bpm`, 'Heart rate']} contentStyle={{ border: '1px solid #e6e9e2', borderRadius: 5, fontSize: 11 }} /><ReferenceLine y={selectedSession?.avgBpm ?? undefined} stroke="#c58c70" strokeDasharray="4 4" label={{ value: 'AVG', position: 'insideTopRight', fill: '#a57962', fontSize: 9 }} />{completedDuringSession.map(({ exercise, dayTitle }) => <ReferenceLine key={`${dayTitle}-${exercise.id}`} x={exercise.completedAtTimestamp!} stroke="#347b5c" strokeOpacity={0.5} strokeDasharray="2 3" />)}<Line type="monotone" dataKey="bpm" name="Heart rate" stroke="#347b5c" strokeWidth={2} dot={false} activeDot={{ r: 4, fill: '#347b5c', stroke: '#fff', strokeWidth: 2 }} connectNulls /></LineChart></ResponsiveContainer></div><div className="hr-chart-stats"><span><strong>{heartRateSamples.length}</strong> samples</span><span><strong>{selectedSession?.minBpm ?? Math.min(...heartRateSamples.map((sample) => sample.bpm))}</strong> bpm low</span><span><strong>{selectedSession?.avgBpm ?? '--'}</strong> bpm average</span><span><strong>{selectedSession?.maxBpm ?? Math.max(...heartRateSamples.map((sample) => sample.bpm))}</strong> bpm peak</span></div></> : <div className="hr-chart-empty"><HeartPulse size={18} /><span>No heart-rate samples were stored for this session.</span></div>}{selectedSession && <SessionWorkouts items={completedDuringSession} sessionStart={selectedSession.startTime} />}<div className="table-scroll"><table><thead><tr><th>DATE</th><th>SESSION</th><th>DURATION</th><th>AVG BPM</th><th>PEAK BPM</th><th>SAMPLES</th></tr></thead><tbody>{sessions.map((session) => <tr key={session.id} className={selectedSession?.id === session.id ? 'selected-session-row' : ''} onClick={() => setSelectedSessionId(session.id)}><td><strong>{dateLabel(session.startTime)}</strong><span className="table-time">{timeLabel(session.startTime)}</span></td><td><span className="session-type"><Activity size={15} /> Workout</span></td><td>{durationLabel(session)}</td><td>{session.avgBpm ?? '--'} <span className="bpm-unit">bpm</span></td><td>{session.maxBpm ?? '--'} <span className="bpm-unit">bpm</span></td><td>{session.sampleCount}</td></tr>)}</tbody></table></div></> : <EmptyState loading={loading} error={error} title="No sessions recorded" copy="Completed sessions synced from the mobile app will appear in your training history." onRetry={() => void loadData(authToken)} />}</section>}
+
+          {view === 'Muscle groups' && <MuscleGroupsView plan={plan} loading={loading} error={error} onRetry={() => void loadData(authToken)} />}
 
           {view === 'Equipment' && <section className="equipment-layout"><div className="panel equipment-panel"><div className="panel-header"><div><div className="panel-kicker">TRAINING SETUP</div><h2>Your equipment</h2><p className="panel-description">Gear available for your workout plan.</p></div><span className="equipment-count">{serviceState?.equipmentConfig ? Object.values(serviceState.equipmentConfig).filter(Boolean).length : 0} / 3 READY</span></div>{serviceState?.equipmentConfig ? <div className="equipment-list"><EquipmentRow name="Resistance bands" description="Variable resistance for pulling and assistance" enabled={serviceState.equipmentConfig.hasResistanceBands} icon={<Activity size={18} />} /><EquipmentRow name="Base bar" description="Stable anchor for rows, dips, and support work" enabled={serviceState.equipmentConfig.hasBaseBar} icon={<Dumbbell size={18} />} /><EquipmentRow name="Base blocks" description="Elevated support for push-ups and mobility" enabled={serviceState.equipmentConfig.hasBaseBlocks} icon={<Settings2 size={18} />} /></div> : <EmptyState loading={loading} error={error} title="Equipment not configured" copy="Equipment settings will appear after they are synced from the mobile app." onRetry={() => void loadData(authToken)} />}</div><div className="equipment-note"><ShieldCheck size={18} /><div><strong>Matched to your routine</strong><span>Your equipment setup helps tailor exercise recommendations to what you have on hand.</span></div><CircleHelp size={16} /></div></section>}
 
@@ -390,6 +405,27 @@ function EmptyState({ loading, error, title, copy, onRetry }: { loading: boolean
 
 function EquipmentRow({ name, description, enabled, icon }: { name: string; description: string; enabled: boolean; icon: React.ReactNode }) {
   return <div className="equipment-row"><span className="equipment-icon">{icon}</span><div className="equipment-copy"><strong>{name}</strong><span>{description}</span></div><span className={`equipment-state ${enabled ? 'ready' : ''}`}>{enabled ? <><Check size={13} /> Available</> : <><ArrowDownRight size={13} /> Not set</>}</span></div>
+}
+
+function SessionWorkouts({ items, sessionStart }: { items: { exercise: Exercise; dayTitle: string }[]; sessionStart: number }) {
+  return (
+    <div className="sw-section">
+      <div className="sw-head"><div className="panel-kicker">WORKOUTS COMPLETED</div><span className="sw-count">{items.length}</span></div>
+      {items.length ? (
+        <ol className="sw-list">
+          {items.map(({ exercise, dayTitle }, index) => (
+            <li className="sw-item" key={`${dayTitle}-${exercise.id}`}>
+              <span className="sw-index">{index + 1}</span>
+              <div className="sw-copy"><strong>{exercise.name}</strong><span>{dayTitle.split(':')[0]} · {exercise.sets} × {exercise.reps} · {exercise.equipment}</span></div>
+              <div className="sw-time"><strong>{timeLabel(exercise.completedAtTimestamp!)}</strong><span>+{Math.max(0, Math.round((exercise.completedAtTimestamp! - sessionStart) / 60000))} min</span></div>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="sw-empty">No exercises were marked complete during this session.</p>
+      )}
+    </div>
+  )
 }
 
 export default App
