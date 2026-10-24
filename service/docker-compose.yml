@@ -10,6 +10,8 @@ services:
     environment:
       - DATABASE_URL=postgresql+psycopg2://workout_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/workout_db
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-your-google-oauth-web-client-id.apps.googleusercontent.com}
+    volumes:
+      - ./llm.json:/app/llm.json:ro
     depends_on:
       db:
         condition: service_healthy

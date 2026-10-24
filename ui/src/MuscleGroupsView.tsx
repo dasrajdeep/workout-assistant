@@ -21,7 +21,6 @@ export default function MuscleGroupsView({ plan, loading, error, onRetry }: Prop
       <section className="panel mg-empty">
         <span className="empty-icon large">{loading ? <LoaderCircle size={22} className="spin" /> : error ? <WifiOff size={21} /> : <Dumbbell size={21} />}</span>
         <h3>{loading ? 'Loading your data' : error ? 'Service unavailable' : 'No exercises to categorize'}</h3>
-        <p>{loading ? 'Connecting to your training workspace.' : 'Once a workout plan is synced from the mobile app, its exercises will be grouped by the muscles they train.'}</p>
         {error && <button className="outline-button" onClick={onRetry}><RefreshCw size={14} /> Retry</button>}
       </section>
     )
@@ -31,7 +30,6 @@ export default function MuscleGroupsView({ plan, loading, error, onRetry }: Prop
   const trainedGroups = groups.filter((group) => group.placements.length > 0)
   const untrainedGroups = groups.filter((group) => group.placements.length === 0)
   const maxSets = Math.max(...groups.map((group) => group.directSets), 1)
-  const exerciseCount = plan!.days.reduce((total, day) => total + day.exercises.length, 0)
 
   return (
     <>
@@ -39,8 +37,7 @@ export default function MuscleGroupsView({ plan, loading, error, onRetry }: Prop
         <div className="panel-header">
           <div>
             <div className="panel-kicker">TRAINING BALANCE</div>
-            <h2>Sets per muscle group</h2>
-            <p className="panel-description">{exerciseCount} exercises across {trainedGroups.length} of {groups.length} muscle groups. Bars count sets where the muscle is the main target.</p>
+            <h2>Direct sets per muscle group</h2>
           </div>
         </div>
         <div className="mg-bars">
@@ -69,9 +66,9 @@ export default function MuscleGroupsView({ plan, loading, error, onRetry }: Prop
             <div className="mg-region-title"><span>{region.toUpperCase()}</span></div>
             <div className="mg-card-grid">
               {regionGroups.map((group) => (
-                <article className="panel mg-card" key={group.name} style={{ borderTopColor: group.color }}>
+                <article className="panel mg-card" key={group.name}>
                   <header className="mg-card-head">
-                    <h3><span className="mg-dot" style={{ background: group.color }} />{group.name}</h3>
+                    <h3>{group.name}</h3>
                     <span className="mg-card-count">{group.placements.length} {group.placements.length === 1 ? 'exercise' : 'exercises'}</span>
                   </header>
                   <ul className="mg-exercises">

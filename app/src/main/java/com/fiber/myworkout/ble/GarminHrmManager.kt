@@ -10,10 +10,10 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
@@ -117,8 +117,14 @@ class GarminHrmManager(private val context: Context) {
                     gatt.setCharacteristicNotification(hrChar, true)
                     val descriptor = hrChar.getDescriptor(CLIENT_CHARACTERISTIC_CONFIG_UUID)
                     if (descriptor != null) {
-                        descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                        gatt.writeDescriptor(descriptor)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                            @Suppress("DEPRECATION")
+                            gatt.writeDescriptor(descriptor)
+                        }
                     }
                 }
 
@@ -199,16 +205,13 @@ class GarminHrmManager(private val context: Context) {
             errorMessage = null
         )
 
-        val scanFilter = ScanFilter.Builder()
-            .setServiceUuid(ParcelUuid(HEART_RATE_SERVICE_UUID))
-            .build()
-
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
 
-        // Also fallback without filter to catch devices with advertised names
-        scanner.startScan(listOf(scanFilter), settings, scanCallback)
+        // Scanning without filter matches devices advertising either Heart Rate service or Garmin/HRM name
+        // (Garmin HRM-Dual often rotates advertisement packets between service UUIDs and device name)
+        scanner.startScan(null, settings, scanCallback)
 
         // Automatically timeout scan after 20 seconds
         handler.postDelayed({

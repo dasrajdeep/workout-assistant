@@ -15,3 +15,4 @@
 local.properties
 *.googleusercontent.com.json
 **/node_modules/
+llm.json

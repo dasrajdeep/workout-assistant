@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token as google_id_token
 
+import analytics_agent
+
 from database import engine, get_db
 from models import (
     Base,
@@ -19,6 +21,10 @@ from models import (
     EquipmentConfigRecord
 )
 from schemas import (
+    AnalyticsRequest,
+    AnalyticsResponseDto,
+    SessionAnalysisRequest,
+    SessionAnalysisResponseDto,
     SyncPayloadDto,
     SyncResponseDto,
     WorkoutPlanDto,
@@ -382,3 +388,59 @@ def get_user_sessions(
             }
         )
     return sessions
+
+
+ANALYTICS_COOLDOWN_SECONDS = 10
+_last_analytics_call: dict[str, float] = {}
+
+
+def _enforce_analytics_cooldown(user_id: str) -> None:
+    now = time.monotonic()
+    last_call = _last_analytics_call.get(user_id)
+    if last_call is not None and now - last_call < ANALYTICS_COOLDOWN_SECONDS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Please wait a few seconds before running analytics again",
+            headers={"Retry-After": str(ANALYTICS_COOLDOWN_SECONDS)},
+        )
+    _last_analytics_call[user_id] = now
+
+
+@app.post("/api/analytics", response_model=AnalyticsResponseDto)
+def run_user_analytics(
+    request: AnalyticsRequest,
+    user: dict = Depends(get_authenticated_google_user),
+    db: Session = Depends(get_db),
+):
+    """Run the OpenAI analytics agent over the signed-in user's own data."""
+    user_id = user["email"]
+    _enforce_analytics_cooldown(user_id)
+
+    try:
+        return analytics_agent.run_analytics(db, user_id, request.question)
+    except analytics_agent.AnalyticsUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    except analytics_agent.AnalyticsFailed as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+
+
+@app.post("/api/analytics/session", response_model=SessionAnalysisResponseDto)
+def run_session_analytics(
+    request: SessionAnalysisRequest,
+    user: dict = Depends(get_authenticated_google_user),
+    db: Session = Depends(get_db),
+):
+    """Summarise one of the signed-in user's sessions and analyse each workout in it."""
+    user_id = user["email"]
+    _enforce_analytics_cooldown(user_id)
+
+    try:
+        return analytics_agent.run_session_analysis(db, user_id, request.sessionId)
+    except analytics_agent.SessionNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found") from None
+    except analytics_agent.NothingToAnalyse:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="This session has no heart-rate or exercise data to analyse") from None
+    except analytics_agent.AnalyticsUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    except analytics_agent.AnalyticsFailed as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None

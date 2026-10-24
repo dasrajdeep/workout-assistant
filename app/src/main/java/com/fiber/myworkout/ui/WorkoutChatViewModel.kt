@@ -223,6 +223,7 @@ class WorkoutChatViewModel(
             sessionHistory = storage.loadTrainingSessions(),
             userProfile = storage.loadUserProfile(),
             hasPassedAuthGate = storage.loadUserProfile() != null,
+            apiKey = com.fiber.myworkout.data.LlmConfigStorage.loadApiKey(application),
             messages = listOf(
                 ChatUiMessage(
                     sender = MessageSender.ASSISTANT,

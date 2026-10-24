@@ -57,3 +57,35 @@ class SyncResponseDto(BaseModel):
     resetDayOfWeek: Optional[str] = None
     totalSyncedSessions: int = 0
     allSessions: List[TrainingSessionDto] = []
+
+class AnalyticsRequest(BaseModel):
+    question: Optional[str] = Field(default=None, max_length=500)
+
+class AnalyticsInsightDto(BaseModel):
+    title: str
+    detail: str
+    category: str
+
+class AnalyticsResponseDto(BaseModel):
+    summary: str
+    insights: List[AnalyticsInsightDto] = []
+    recommendations: List[str] = []
+    dataGaps: List[str] = []
+    model: str
+    generatedAt: int
+
+class SessionAnalysisRequest(BaseModel):
+    sessionId: str = Field(min_length=1, max_length=64)
+
+class WorkoutAnalysisDto(BaseModel):
+    position: int
+    exerciseId: str
+    name: str
+    analysis: str
+
+class SessionAnalysisResponseDto(BaseModel):
+    sessionId: str
+    summary: str
+    workouts: List[WorkoutAnalysisDto] = []
+    model: str
+    generatedAt: int

@@ -1,0 +1,4 @@
+llm.json
+__pycache__/
+*.pyc
+workout_data.db
