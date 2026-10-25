@@ -57,6 +57,20 @@ fun WorkoutChatScreen(
     var selectedExerciseForGuide by remember { mutableStateOf<ExerciseItem?>(null) }
     var selectedDayIdForGuide by remember { mutableStateOf<String?>(null) }
 
+    // Launcher for handling Google Drive OAuth user consent prompt
+    val driveConsentLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.onDriveConsentResult(result.resultCode == android.app.Activity.RESULT_OK)
+    }
+
+    // Launch consent prompt as soon as Google Play Services returns UserRecoverableAuthException
+    androidx.compose.runtime.LaunchedEffect(uiState.driveConsentIntent) {
+        uiState.driveConsentIntent?.let { intent ->
+            driveConsentLauncher.launch(intent)
+        }
+    }
+
     // If user has not signed in and has not chosen to continue as guest, present Google Sign-In Screen
     if (!uiState.hasPassedAuthGate && uiState.userProfile == null) {
         GoogleSignInScreen(
@@ -226,11 +240,17 @@ fun WorkoutChatScreen(
             onEquipmentChange = { hasBands, hasBar, hasBlocks ->
                 viewModel.updateEquipment(hasBands, hasBar, hasBlocks)
             },
-            remoteServerUrl = uiState.remoteServerUrl,
-            onRemoteServerUrlChange = { url -> viewModel.updateRemoteServerUrl(url) },
-            onTriggerSync = { url -> viewModel.triggerRemoteSync(url) },
+            useLocalDebugServer = uiState.useLocalDebugServer,
+            onToggleUseLocalDebugServer = { useLocal -> viewModel.toggleUseLocalDebugServer(useLocal) },
+            customDebugServerUrl = uiState.customDebugServerUrl,
+            onCustomDebugServerUrlChange = { url -> viewModel.updateCustomDebugServerUrl(url) },
+            onTriggerSync = { viewModel.triggerRemoteSync() },
             isSyncing = uiState.isSyncing,
             lastSyncStatus = uiState.lastSyncStatus,
+            isDriveSyncing = uiState.isDriveSyncing,
+            lastDriveSyncStatus = uiState.lastDriveSyncStatus,
+            onSyncToGoogleDrive = { viewModel.syncToGoogleDrive() },
+            onRestoreFromGoogleDrive = { viewModel.restoreFromGoogleDrive() },
             userProfile = uiState.userProfile,
             isSigningIn = uiState.isSigningIn,
             onSignInWithGoogle = { viewModel.signInWithGoogle() },

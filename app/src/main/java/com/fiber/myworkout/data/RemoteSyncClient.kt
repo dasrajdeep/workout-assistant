@@ -42,7 +42,8 @@ class RemoteSyncClient(
 ) {
     suspend fun sync(
         serverBaseUrl: String,
-        payload: SyncPayload
+        payload: SyncPayload,
+        idToken: String
     ): Result<SyncResponse> = withContext(Dispatchers.IO) {
         var cleanUrl = serverBaseUrl.trim().removeSuffix("/")
         if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
@@ -56,6 +57,7 @@ class RemoteSyncClient(
         val request = Request.Builder()
             .url(endpoint)
             .addHeader("Content-Type", "application/json")
+            .addHeader("Authorization", "Bearer $idToken")
             .post(body)
             .build()
 

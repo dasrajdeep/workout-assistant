@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from models import EquipmentConfigRecord, TrainingSessionRecord, WorkoutPlanRecord
 from schemas import AnalyticsResponseDto, SessionAnalysisResponseDto, WorkoutAnalysisDto
+from secrets_loader import get_secret
 
 logger = logging.getLogger("analytics_agent")
 
@@ -87,6 +88,14 @@ class NothingToAnalyse(Exception):
 
 
 def _load_api_key() -> str:
+    try:
+        key = get_secret("OPENAI_API_KEY", "OPENAI_API_KEY_SECRET")
+    except Exception:
+        logger.error("Could not read the OpenAI key from Secret Manager")
+        raise AnalyticsUnavailable("LLM configuration is unavailable") from None
+    if key:
+        return key
+
     try:
         config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):

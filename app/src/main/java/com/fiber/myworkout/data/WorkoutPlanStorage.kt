@@ -8,14 +8,35 @@ class WorkoutPlanStorage(context: Context) {
     private val gson = Gson()
 
     companion object {
+        const val DEFAULT_PRODUCTION_SERVER_URL = "https://your-app-engine-url.appspot.com"
+        const val DEFAULT_LOCAL_DEBUG_SERVER_URL = "http://127.0.0.1:8000"
+
         private const val KEY_WORKOUT_PLAN = "saved_workout_plan_json"
         private const val KEY_EQUIPMENT_CONFIG = "saved_equipment_config_json"
         private const val KEY_DAYS_PER_WEEK = "saved_days_per_week"
         private const val KEY_RESET_DAY_OF_WEEK = "saved_reset_day_of_week"
         private const val KEY_LAST_CHECKED_RESET_TIMESTAMP = "saved_last_checked_reset_timestamp"
         private const val KEY_REMOTE_SERVER_URL = "saved_remote_server_url"
+        private const val KEY_USE_LOCAL_DEBUG_SERVER = "saved_use_local_debug_server"
+        private const val KEY_CUSTOM_DEBUG_SERVER_URL = "saved_custom_debug_server_url"
         private const val KEY_TRAINING_SESSIONS_HISTORY = "saved_training_sessions_history_json"
         private const val KEY_AUTH_USER_PROFILE = "saved_auth_user_profile_json"
+    }
+
+    fun saveUseLocalDebugServer(useLocal: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_LOCAL_DEBUG_SERVER, useLocal).apply()
+    }
+
+    fun loadUseLocalDebugServer(): Boolean {
+        return prefs.getBoolean(KEY_USE_LOCAL_DEBUG_SERVER, false)
+    }
+
+    fun saveCustomDebugServerUrl(url: String) {
+        prefs.edit().putString(KEY_CUSTOM_DEBUG_SERVER_URL, url.trim()).apply()
+    }
+
+    fun loadCustomDebugServerUrl(): String {
+        return prefs.getString(KEY_CUSTOM_DEBUG_SERVER_URL, DEFAULT_LOCAL_DEBUG_SERVER_URL) ?: DEFAULT_LOCAL_DEBUG_SERVER_URL
     }
 
     fun saveUserProfile(profile: com.fiber.myworkout.auth.UserProfile?) {
@@ -64,7 +85,11 @@ class WorkoutPlanStorage(context: Context) {
     }
 
     fun loadRemoteServerUrl(): String {
-        return prefs.getString(KEY_REMOTE_SERVER_URL, "http://10.0.2.2:8000") ?: "http://10.0.2.2:8000"
+        return if (loadUseLocalDebugServer()) {
+            loadCustomDebugServerUrl()
+        } else {
+            DEFAULT_PRODUCTION_SERVER_URL
+        }
     }
 
     fun saveDaysPerWeek(days: Int) {

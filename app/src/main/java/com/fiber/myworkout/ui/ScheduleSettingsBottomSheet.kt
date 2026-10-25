@@ -22,6 +22,9 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Settings
@@ -67,11 +70,17 @@ fun ScheduleSettingsBottomSheet(
     onResetDaySelected: (String) -> Unit,
     equipmentConfig: EquipmentConfig,
     onEquipmentChange: (Boolean, Boolean, Boolean) -> Unit,
-    remoteServerUrl: String,
-    onRemoteServerUrlChange: (String) -> Unit,
-    onTriggerSync: (String) -> Unit,
+    useLocalDebugServer: Boolean,
+    onToggleUseLocalDebugServer: (Boolean) -> Unit,
+    customDebugServerUrl: String,
+    onCustomDebugServerUrlChange: (String) -> Unit,
+    onTriggerSync: () -> Unit,
     isSyncing: Boolean,
     lastSyncStatus: String?,
+    isDriveSyncing: Boolean,
+    lastDriveSyncStatus: String?,
+    onSyncToGoogleDrive: () -> Unit,
+    onRestoreFromGoogleDrive: () -> Unit,
     userProfile: com.fiber.myworkout.auth.UserProfile?,
     isSigningIn: Boolean,
     onSignInWithGoogle: () -> Unit,
@@ -83,7 +92,7 @@ fun ScheduleSettingsBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val dayOptions = listOf(2, 3, 4, 5, 6)
     val weekDays = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-    var serverUrlInput by remember { mutableStateOf(remoteServerUrl) }
+    var debugUrlInput by remember { mutableStateOf(customDebugServerUrl) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -435,7 +444,95 @@ fun ScheduleSettingsBottomSheet(
                 }
             }
 
-            // SECTION 4: Remote Database Sync (FastAPI / PostgreSQL)
+            // SECTION 4: Google Drive Personal Cloud Backup
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudSync,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Google Drive Sync (AppData)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        if (lastDriveSyncStatus != null) {
+                            Text(
+                                text = lastDriveSyncStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (lastDriveSyncStatus.contains("fail", ignoreCase = true)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Back up routines and Garmin telemetry to your personal Google Drive appDataFolder:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onSyncToGoogleDrive,
+                            enabled = !isDriveSyncing && userProfile != null,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            if (isDriveSyncing) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Syncing...", style = MaterialTheme.typography.labelSmall)
+                            } else {
+                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Back Up", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onRestoreFromGoogleDrive,
+                            enabled = !isDriveSyncing && userProfile != null,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Restore", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+
+            // SECTION 5: Remote Database Sync (FastAPI / PostgreSQL)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -479,59 +576,70 @@ fun ScheduleSettingsBottomSheet(
                     }
 
                     Text(
-                        text = "FastAPI service running in Docker. Syncs workout plan and Garmin HRM telemetry to PostgreSQL:",
+                        text = if (useLocalDebugServer) {
+                            "Syncing to local debug instance:"
+                        } else {
+                            "Syncs workout plan and Garmin HRM telemetry securely to cloud database."
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    OutlinedTextField(
-                        value = serverUrlInput,
-                        onValueChange = {
-                            serverUrlInput = it
-                            onRemoteServerUrlChange(it)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("FastAPI Server URL") },
-                        placeholder = { Text("http://10.0.0.5:8000 or http://localhost:8000") }
-                    )
-
+                    // Local Debugging Mode Toggle
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggleUseLocalDebugServer(!useLocalDebugServer) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    serverUrlInput = "http://10.0.0.5:8000"
-                                    onRemoteServerUrlChange(serverUrlInput)
-                                }
-                        ) {
+                        Checkbox(
+                            checked = useLocalDebugServer,
+                            onCheckedChange = { onToggleUseLocalDebugServer(it) },
+                            colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column {
                             Text(
-                                text = "Wi-Fi: 10.0.0.5:8000",
+                                text = "Use Local Debug Server",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = "Override default cloud with a custom local URL",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(6.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+
+                    // Only show debug URL field when local debug is enabled
+                    if (useLocalDebugServer) {
+                        OutlinedTextField(
+                            value = debugUrlInput,
+                            onValueChange = {
+                                debugUrlInput = it
+                                onCustomDebugServerUrlChange(it)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Debug Server URL") },
+                            placeholder = { Text("http://127.0.0.1:8000") }
+                        )
+
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    serverUrlInput = "http://127.0.0.1:8000"
-                                    onRemoteServerUrlChange(serverUrlInput)
+                                    debugUrlInput = "http://127.0.0.1:8000"
+                                    onCustomDebugServerUrlChange(debugUrlInput)
                                 }
                         ) {
                             Text(
-                                text = "USB: 127.0.0.1:8000",
+                                text = "Reset to 127.0.0.1:8000",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(6.dp),
@@ -541,11 +649,7 @@ fun ScheduleSettingsBottomSheet(
                     }
 
                     FilledTonalButton(
-                        onClick = {
-                            val url = serverUrlInput.trim()
-                            onRemoteServerUrlChange(url)
-                            onTriggerSync(url)
-                        },
+                        onClick = onTriggerSync,
                         enabled = !isSyncing,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp)

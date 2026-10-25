@@ -5,6 +5,7 @@ from typing import List
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token as google_id_token
@@ -34,8 +35,9 @@ from schemas import (
     TrainingSessionDto
 )
 
-# Automatically create tables on startup
-Base.metadata.create_all(bind=engine)
+# Production runs init_db.py once instead, so concurrent instances do not race on DDL.
+if os.getenv("AUTO_CREATE_TABLES", "1") == "1":
+    Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="Home Calisthenics Coach Sync Service",
@@ -43,16 +45,22 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Enable CORS for cross-device/web access
+# Auth uses a bearer header, not cookies, so credentials stay off; the default allows any origin for local development.
+ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "*").split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+# The Android app and the dashboard sign in with different OAuth clients, so several audiences are accepted.
+GOOGLE_CLIENT_IDS = [
+    client_id.strip()
+    for client_id in os.getenv("GOOGLE_CLIENT_IDS", os.getenv("GOOGLE_CLIENT_ID", "")).split(",")
+    if client_id.strip()
+]
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
@@ -65,7 +73,7 @@ def get_authenticated_google_user(
             detail="Google sign-in is required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if not GOOGLE_CLIENT_ID:
+    if not GOOGLE_CLIENT_IDS:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google sign-in is not configured on the service",
@@ -75,7 +83,7 @@ def get_authenticated_google_user(
         claims = google_id_token.verify_oauth2_token(
             credentials.credentials,
             GoogleRequest(),
-            audience=GOOGLE_CLIENT_ID,
+            audience=GOOGLE_CLIENT_IDS,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -110,8 +118,20 @@ def get_authenticated_profile(user: dict = Depends(get_authenticated_google_user
 def health_check():
     return {"status": "healthy", "service": "Home Calisthenics Coach API", "timestamp": int(time.time() * 1000)}
 
+@app.get("/health/db")
+def database_health(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable") from None
+    return {"status": "healthy"}
+
 @app.post("/api/sync", response_model=SyncResponseDto)
-def sync_data(payload: SyncPayloadDto, db: Session = Depends(get_db)):
+def sync_data(
+    payload: SyncPayloadDto,
+    user: dict = Depends(get_authenticated_google_user),
+    db: Session = Depends(get_db),
+):
     """
     Bidirectional sync endpoint:
     1. Ingests client plan, settings, and heart rate sessions.
@@ -119,7 +139,7 @@ def sync_data(payload: SyncPayloadDto, db: Session = Depends(get_db)):
     3. Returns the latest authoritative state back to the Android client.
     """
     now_ms = int(time.time() * 1000)
-    user_id = payload.userId
+    user_id = user["email"]  # payload.userId is ignored: the owner comes from the verified token.
 
     # 1. Sync Workout Plan
     if payload.workoutPlan:

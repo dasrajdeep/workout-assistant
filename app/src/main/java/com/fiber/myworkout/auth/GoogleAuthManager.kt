@@ -28,17 +28,29 @@ class GoogleAuthManager(private val context: Context) {
     private val webClientId = "your-google-oauth-web-client-id.apps.googleusercontent.com"
 
     suspend fun signInWithGoogle(): Result<UserProfile> = withContext(Dispatchers.IO) {
+        requestProfile(filterByAuthorizedAccounts = false, autoSelect = false)
+    }
+
+    // Google ID tokens expire after about an hour, so a fresh one is requested before each sync.
+    suspend fun refreshIdToken(): Result<String> = withContext(Dispatchers.IO) {
+        requestProfile(filterByAuthorizedAccounts = true, autoSelect = true).map { it.idToken }
+    }
+
+    private suspend fun requestProfile(
+        filterByAuthorizedAccounts: Boolean,
+        autoSelect: Boolean
+    ): Result<UserProfile> {
         val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(false)
+            .setFilterByAuthorizedAccounts(filterByAuthorizedAccounts)
             .setServerClientId(webClientId)
-            .setAutoSelectEnabled(false)
+            .setAutoSelectEnabled(autoSelect)
             .build()
 
         val request = GetCredentialRequest.Builder()
             .addCredentialOption(googleIdOption)
             .build()
 
-        try {
+        return try {
             val result = credentialManager.getCredential(
                 request = request,
                 context = context

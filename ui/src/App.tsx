@@ -115,7 +115,8 @@ declare global {
 
 type View = 'Overview' | 'Workout plan' | 'Muscle groups' | 'Sessions' | 'Insights' | 'Equipment'
 
-const apiBase = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '')
+// An empty value means same origin, which is how the production build reaches the API.
+const apiBase = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000').replace(/\/$/, '')
 const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
 let googleIdentityInitialized = false
 const views: { name: View; icon: typeof LayoutDashboard }[] = [

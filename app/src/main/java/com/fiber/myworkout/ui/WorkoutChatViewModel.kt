@@ -56,9 +56,13 @@ data class WorkoutChatUiState(
     val userProfile: com.fiber.myworkout.auth.UserProfile? = null,
     val isSigningIn: Boolean = false,
     val hasPassedAuthGate: Boolean = false,
-    val remoteServerUrl: String = "http://10.0.2.2:8000",
+    val useLocalDebugServer: Boolean = false,
+    val customDebugServerUrl: String = WorkoutPlanStorage.DEFAULT_LOCAL_DEBUG_SERVER_URL,
     val isSyncing: Boolean = false,
     val lastSyncStatus: String? = null,
+    val isDriveSyncing: Boolean = false,
+    val lastDriveSyncStatus: String? = null,
+    val driveConsentIntent: android.content.Intent? = null,
     val apiKey: String = "",
     val errorMessage: String? = null
 )
@@ -211,6 +215,7 @@ class WorkoutChatViewModel(
     private val repository = OpenAiRepository()
     private val syncClient = RemoteSyncClient()
     private val authManager = com.fiber.myworkout.auth.GoogleAuthManager(application)
+    private val driveSyncManager = com.fiber.myworkout.auth.GoogleDriveSyncManager(application)
     private val gson = Gson()
 
     private val _uiState = MutableStateFlow(
@@ -219,7 +224,8 @@ class WorkoutChatViewModel(
             equipmentConfig = storage.loadEquipmentConfig(),
             daysPerWeek = storage.loadDaysPerWeek(),
             resetDayOfWeek = storage.loadResetDayOfWeek(),
-            remoteServerUrl = "http://127.0.0.1:8000",
+            useLocalDebugServer = storage.loadUseLocalDebugServer(),
+            customDebugServerUrl = storage.loadCustomDebugServerUrl(),
             sessionHistory = storage.loadTrainingSessions(),
             userProfile = storage.loadUserProfile(),
             hasPassedAuthGate = storage.loadUserProfile() != null,
@@ -239,7 +245,8 @@ class WorkoutChatViewModel(
         storage.saveEquipmentConfig(_uiState.value.equipmentConfig)
         storage.saveDaysPerWeek(_uiState.value.daysPerWeek)
         storage.saveResetDayOfWeek(_uiState.value.resetDayOfWeek)
-        storage.saveRemoteServerUrl(_uiState.value.remoteServerUrl)
+        storage.saveUseLocalDebugServer(_uiState.value.useLocalDebugServer)
+        storage.saveCustomDebugServerUrl(_uiState.value.customDebugServerUrl)
 
         // Observe Garmin HRM Dual state changes and sample heart rate during active workouts
         viewModelScope.launch {
@@ -329,23 +336,41 @@ class WorkoutChatViewModel(
         triggerRemoteSync()
     }
 
-    fun updateRemoteServerUrl(url: String) {
-        val clean = url.trim()
-        storage.saveRemoteServerUrl(clean)
-        _uiState.update { it.copy(remoteServerUrl = clean) }
+    fun toggleUseLocalDebugServer(useLocal: Boolean) {
+        storage.saveUseLocalDebugServer(useLocal)
+        _uiState.update { it.copy(useLocalDebugServer = useLocal) }
     }
 
-    fun triggerRemoteSync(overrideUrl: String? = null) {
-        val serverUrl = (overrideUrl ?: _uiState.value.remoteServerUrl).trim()
+    fun updateCustomDebugServerUrl(url: String) {
+        val clean = url.trim()
+        storage.saveCustomDebugServerUrl(clean)
+        _uiState.update { it.copy(customDebugServerUrl = clean) }
+    }
+
+    fun triggerRemoteSync() {
+        val state = _uiState.value
+        val serverUrl = if (state.useLocalDebugServer) {
+            state.customDebugServerUrl.trim()
+        } else {
+            WorkoutPlanStorage.DEFAULT_PRODUCTION_SERVER_URL
+        }
+
         if (serverUrl.isEmpty()) return
 
-        _uiState.update { it.copy(remoteServerUrl = serverUrl, isSyncing = true, lastSyncStatus = "Syncing...") }
+        _uiState.update { it.copy(isSyncing = true, lastSyncStatus = "Syncing...") }
 
         viewModelScope.launch {
             val state = _uiState.value
             // Send all locally stored sessions that the remote database may not have yet
             val sessionsToSync = state.sessionHistory
             val userId = state.userProfile?.email ?: state.userProfile?.id ?: "default_user"
+            // The server only accepts Google-authenticated syncs, so guests cannot sync remotely.
+            val profile = state.userProfile
+            val idToken = profile?.let { authManager.refreshIdToken().getOrNull() ?: it.idToken }
+            if (idToken == null) {
+                _uiState.update { it.copy(isSyncing = false, lastSyncStatus = "Sign in with Google to sync") }
+                return@launch
+            }
             val payload = SyncPayload(
                 userId = userId,
                 workoutPlan = state.currentPlan,
@@ -355,7 +380,7 @@ class WorkoutChatViewModel(
                 trainingSessions = sessionsToSync
             )
 
-            val result = syncClient.sync(serverUrl, payload)
+            val result = syncClient.sync(serverUrl, payload, idToken)
             result.onSuccess { response ->
                 // Merge sessions from server into local history safely handling any null lists
                 val serverSessions = response.allSessions ?: emptyList()
@@ -378,6 +403,106 @@ class WorkoutChatViewModel(
                     it.copy(
                         isSyncing = false,
                         lastSyncStatus = "Sync failed: ${err.localizedMessage ?: "Network error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncToGoogleDrive() {
+        val user = _uiState.value.userProfile
+        if (user == null) {
+            _uiState.update { it.copy(lastDriveSyncStatus = "Sign in with Google required") }
+            return
+        }
+
+        _uiState.update { it.copy(isDriveSyncing = true, lastDriveSyncStatus = "Backing up to Drive...") }
+
+        viewModelScope.launch {
+            val state = _uiState.value
+            val backupPayload = com.fiber.myworkout.data.DriveBackupPayload(
+                version = 1,
+                exportedAt = System.currentTimeMillis(),
+                workoutPlan = state.currentPlan,
+                equipmentConfig = state.equipmentConfig,
+                daysPerWeek = state.daysPerWeek,
+                resetDayOfWeek = state.resetDayOfWeek,
+                trainingSessions = state.sessionHistory
+            )
+
+            val result = driveSyncManager.backupToGoogleDrive(user.email, backupPayload)
+            result.onSuccess { timestamp ->
+                val timeStr = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault()).format(java.util.Date(timestamp))
+                _uiState.update {
+                    it.copy(
+                        isDriveSyncing = false,
+                        lastDriveSyncStatus = "Backed up to Drive at $timeStr"
+                    )
+                }
+            }.onFailure { err ->
+                if (err is com.fiber.myworkout.auth.DriveConsentRequiredException) {
+                    _uiState.update {
+                        it.copy(
+                            isDriveSyncing = false,
+                            driveConsentIntent = err.consentIntent,
+                            lastDriveSyncStatus = "Google Drive authorization required"
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isDriveSyncing = false,
+                            lastDriveSyncStatus = "Drive sync failed: ${err.localizedMessage ?: "Permission / network error"}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onDriveConsentResult(granted: Boolean) {
+        _uiState.update { it.copy(driveConsentIntent = null) }
+        if (granted) {
+            syncToGoogleDrive()
+        } else {
+            _uiState.update { it.copy(lastDriveSyncStatus = "Drive permission was not granted") }
+        }
+    }
+
+    fun restoreFromGoogleDrive() {
+        val user = _uiState.value.userProfile
+        if (user == null) {
+            _uiState.update { it.copy(lastDriveSyncStatus = "Sign in with Google required") }
+            return
+        }
+
+        _uiState.update { it.copy(isDriveSyncing = true, lastDriveSyncStatus = "Restoring from Drive...") }
+
+        viewModelScope.launch {
+            val result = driveSyncManager.restoreFromGoogleDrive(user.email)
+            result.onSuccess { restored ->
+                storage.saveWorkoutPlan(restored.workoutPlan)
+                storage.saveEquipmentConfig(restored.equipmentConfig)
+                storage.saveDaysPerWeek(restored.daysPerWeek)
+                storage.saveResetDayOfWeek(restored.resetDayOfWeek)
+                restored.trainingSessions.forEach { storage.saveTrainingSession(it) }
+
+                _uiState.update {
+                    it.copy(
+                        isDriveSyncing = false,
+                        currentPlan = restored.workoutPlan,
+                        equipmentConfig = restored.equipmentConfig,
+                        daysPerWeek = restored.daysPerWeek,
+                        resetDayOfWeek = restored.resetDayOfWeek,
+                        sessionHistory = storage.loadTrainingSessions(),
+                        lastDriveSyncStatus = "Restored successfully from Drive"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isDriveSyncing = false,
+                        lastDriveSyncStatus = "Restore failed: ${err.localizedMessage ?: "No backup found"}"
                     )
                 }
             }

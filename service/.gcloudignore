@@ -1,0 +1,12 @@
+llm.json
+llm.example.json
+.env*
+client_secret_*.json
+__pycache__/
+*.pyc
+workout_data.db
+Dockerfile
+docker-compose.yml
+.dockerignore
+migrations/
+README.md
