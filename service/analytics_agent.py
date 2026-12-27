@@ -5,13 +5,12 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Dict, List
 
 import openai
 from openai import OpenAI
-from sqlalchemy.orm import Session
 
-from models import EquipmentConfigRecord, TrainingSessionRecord, WorkoutPlanRecord
+import firestore_db
 from schemas import AnalyticsResponseDto, SessionAnalysisResponseDto, WorkoutAnalysisDto
 from secrets_loader import get_secret
 
@@ -20,7 +19,6 @@ logger = logging.getLogger("analytics_agent")
 CONFIG_PATH = Path(os.getenv("LLM_CONFIG_PATH", str(Path(__file__).with_name("llm.json"))))
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 MAX_TOOL_ROUNDS = 5
-# Exercises are often ticked off just after the session is stopped.
 COMPLETION_GRACE_MS = 2 * 60 * 1000
 
 DEFAULT_QUESTION = "Give me an overall analysis of my training."
@@ -111,32 +109,17 @@ def _iso(timestamp_ms: Optional[int]) -> Optional[str]:
     return datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
 
 
-def _load_samples(record: TrainingSessionRecord) -> list[dict]:
-    if not record.samples_json:
+def _session_windows(plan: Optional[Dict[str, Any]], start: int, end: int, samples: list[dict]) -> list[dict]:
+    if plan is None:
         return []
-    try:
-        samples = json.loads(record.samples_json)
-    except (json.JSONDecodeError, TypeError):
-        return []
-    return sorted(
-        (s for s in samples if isinstance(s, dict) and "timestamp" in s and "bpm" in s),
-        key=lambda s: s["timestamp"],
-    )
 
+    found = []
+    for day in plan.get("days", []):
+        for exercise in day.get("exercises", []):
+            completed_at = exercise.get("completedAtTimestamp")
+            if completed_at is not None and start <= completed_at <= end + COMPLETION_GRACE_MS:
+                found.append((completed_at, exercise, day))
 
-def _get_plan(db: Session, user_id: str) -> Optional[WorkoutPlanRecord]:
-    return db.query(WorkoutPlanRecord).filter(WorkoutPlanRecord.user_id == user_id).first()
-
-
-def _session_windows(plan: Optional[WorkoutPlanRecord], start: int, end: int, samples: list[dict]) -> list[dict]:
-    """Exercises completed in the session; each is credited with the heart rate since the previous completion."""
-    found = [
-        (exercise.completed_at_timestamp, exercise, day)
-        for day in (plan.days if plan else [])
-        for exercise in day.exercises
-        if exercise.completed_at_timestamp is not None
-        and start <= exercise.completed_at_timestamp <= end + COMPLETION_GRACE_MS
-    ]
     found.sort(key=lambda item: item[0])
 
     windows = []
@@ -145,12 +128,12 @@ def _session_windows(plan: Optional[WorkoutPlanRecord], start: int, end: int, sa
         bpms = [s["bpm"] for s in samples if previous < s["timestamp"] <= completed_at]
         windows.append(
             {
-                "exerciseId": exercise.id,
-                "name": exercise.name,
-                "day": day.day_title,
-                "sets": exercise.sets,
-                "reps": exercise.reps,
-                "equipment": exercise.equipment,
+                "exerciseId": exercise.get("id", ""),
+                "name": exercise.get("name", ""),
+                "day": day.get("dayTitle", ""),
+                "sets": exercise.get("sets", ""),
+                "reps": exercise.get("reps", ""),
+                "equipment": exercise.get("equipment", ""),
                 "minutesIntoSession": round((completed_at - start) / 60000, 1),
                 "windowMinutes": round((completed_at - previous) / 60000, 1),
                 "avgBpm": round(sum(bpms) / len(bpms)) if bpms else None,
@@ -161,118 +144,111 @@ def _session_windows(plan: Optional[WorkoutPlanRecord], start: int, end: int, sa
     return windows
 
 
-def _completed_during(plan: Optional[WorkoutPlanRecord], start: int, end: int) -> list[dict]:
+def _completed_during(plan: Optional[Dict[str, Any]], start: int, end: int) -> list[dict]:
     return [
         {"exercise": w["name"], "day": w["day"], "minutesIntoSession": w["minutesIntoSession"]}
         for w in _session_windows(plan, start, end, [])
     ]
 
 
-def _tool_get_workout_plan(db: Session, user_id: str, _args: dict) -> dict:
-    plan = _get_plan(db, user_id)
+def _tool_get_workout_plan(user_id: str, _args: dict) -> dict:
+    plan = firestore_db.get_workout_plan(user_id)
     if plan is None:
         return {"plan": None}
     return {
         "plan": {
-            "title": plan.title,
-            "subtitle": plan.subtitle,
-            "coachTips": plan.coach_tips,
-            "daysPerWeek": plan.days_per_week,
-            "resetDayOfWeek": plan.reset_day_of_week,
+            "title": plan.get("title", ""),
+            "subtitle": plan.get("subtitle", ""),
+            "coachTips": plan.get("coachTips", ""),
+            "daysPerWeek": plan.get("daysPerWeek", 3),
+            "resetDayOfWeek": plan.get("resetDayOfWeek", "Monday"),
             "days": [
                 {
-                    "title": day.day_title,
-                    "focus": day.focus,
+                    "title": day.get("dayTitle", ""),
+                    "focus": day.get("focus", ""),
                     "exercises": [
                         {
-                            "name": exercise.name,
-                            "sets": exercise.sets,
-                            "reps": exercise.reps,
-                            "equipment": exercise.equipment,
-                            "notes": exercise.notes,
-                            "isCompleted": exercise.is_completed,
-                            "lastCompletedAt": _iso(exercise.completed_at_timestamp),
+                            "name": exercise.get("name", ""),
+                            "sets": exercise.get("sets", ""),
+                            "reps": exercise.get("reps", ""),
+                            "equipment": exercise.get("equipment", ""),
+                            "notes": exercise.get("notes", ""),
+                            "isCompleted": exercise.get("isCompleted", False),
+                            "lastCompletedAt": _iso(exercise.get("completedAtTimestamp")),
                         }
-                        for exercise in day.exercises
+                        for exercise in day.get("exercises", [])
                     ],
                 }
-                for day in plan.days
+                for day in plan.get("days", [])
             ],
         }
     }
 
 
-def _tool_get_equipment(db: Session, user_id: str, _args: dict) -> dict:
-    record = db.query(EquipmentConfigRecord).filter(EquipmentConfigRecord.user_id == user_id).first()
+def _tool_get_equipment(user_id: str, _args: dict) -> dict:
+    record = firestore_db.get_equipment_config(user_id)
     if record is None:
         return {"equipment": None}
     return {
         "equipment": {
-            "resistanceBands": record.has_resistance_bands,
-            "baseBar": record.has_base_bar,
-            "baseBlocks": record.has_base_blocks,
+            "resistanceBands": record.get("hasResistanceBands", True),
+            "baseBar": record.get("hasBaseBar", True),
+            "baseBlocks": record.get("hasBaseBlocks", True),
         }
     }
 
 
-def _tool_get_training_sessions(db: Session, user_id: str, args: dict) -> dict:
+def _tool_get_training_sessions(user_id: str, args: dict) -> dict:
     limit = min(max(int(args.get("limit", 20)), 1), 50)
-    plan = _get_plan(db, user_id)
-    records = (
-        db.query(TrainingSessionRecord)
-        .filter(TrainingSessionRecord.user_id == user_id)
-        .order_by(TrainingSessionRecord.start_time.desc())
-        .limit(limit)
-        .all()
-    )
+    plan = firestore_db.get_workout_plan(user_id)
+    records = firestore_db.get_training_sessions(user_id, limit=limit)
     sessions = []
     for record in records:
-        end = record.end_time or record.start_time
+        start_time = record.get("startTime", 0)
+        end_time = record.get("endTime") or start_time
         sessions.append(
             {
-                "sessionId": record.id,
-                "startedAt": _iso(record.start_time),
-                "endedAt": _iso(record.end_time),
-                "durationMinutes": round((record.end_time - record.start_time) / 60000, 1) if record.end_time else None,
-                "avgBpm": record.avg_bpm,
-                "minBpm": record.min_bpm,
-                "maxBpm": record.max_bpm,
-                "heartRateSamples": record.sample_count,
-                "exercisesCompletedDuringSession": _completed_during(plan, record.start_time, end),
+                "sessionId": record.get("id"),
+                "startedAt": _iso(start_time),
+                "endedAt": _iso(record.get("endTime")),
+                "durationMinutes": round((record.get("endTime") - start_time) / 60000, 1) if record.get("endTime") else None,
+                "avgBpm": record.get("avgBpm"),
+                "minBpm": record.get("minBpm"),
+                "maxBpm": record.get("maxBpm"),
+                "heartRateSamples": record.get("sampleCount", 0),
+                "exercisesCompletedDuringSession": _completed_during(plan, start_time, end_time),
             }
         )
     return {"sessions": sessions}
 
 
-def _tool_get_session_heart_rate(db: Session, user_id: str, args: dict) -> dict:
-    record = (
-        db.query(TrainingSessionRecord)
-        .filter(TrainingSessionRecord.id == str(args.get("sessionId", "")), TrainingSessionRecord.user_id == user_id)
-        .first()
-    )
+def _tool_get_session_heart_rate(user_id: str, args: dict) -> dict:
+    session_id = str(args.get("sessionId", ""))
+    record = firestore_db.get_session_by_id(user_id, session_id)
     if record is None:
         return {"error": "Session not found"}
 
     max_points = min(max(int(args.get("maxPoints", 40)), 10), 120)
-    samples = _load_samples(record)
+    samples = record.get("samples", [])
     if not samples:
-        return {"sessionId": record.id, "points": []}
+        return {"sessionId": session_id, "points": []}
 
+    start_time = record.get("startTime", 0)
     chunk = math.ceil(len(samples) / max_points)
     points = []
     for index in range(0, len(samples), chunk):
         bucket = samples[index : index + chunk]
         points.append(
             {
-                "minuteIntoSession": round((bucket[0]["timestamp"] - record.start_time) / 60000, 1),
+                "minuteIntoSession": round((bucket[0]["timestamp"] - start_time) / 60000, 1),
                 "avgBpm": round(sum(s["bpm"] for s in bucket) / len(bucket)),
                 "peakBpm": max(s["bpm"] for s in bucket),
             }
         )
-    return {"sessionId": record.id, "sampleCount": len(samples), "points": points}
+    return {"sessionId": session_id, "sampleCount": len(samples), "points": points}
 
 
-TOOL_HANDLERS: dict[str, Callable[[Session, str, dict], dict]] = {
+TOOL_HANDLERS: dict[str, Callable[[str, dict], dict]] = {
     "get_workout_plan": _tool_get_workout_plan,
     "get_equipment": _tool_get_equipment,
     "get_training_sessions": _tool_get_training_sessions,
@@ -327,18 +303,18 @@ TOOLS = [
 ]
 
 
-def _run_tool(db: Session, user_id: str, name: str, raw_arguments: str) -> str:
+def _run_tool(user_id: str, name: str, raw_arguments: str) -> str:
     handler = TOOL_HANDLERS.get(name)
     if handler is None:
         return json.dumps({"error": f"Unknown tool {name}"})
     try:
         arguments = json.loads(raw_arguments) if raw_arguments else {}
-        return json.dumps(handler(db, user_id, arguments if isinstance(arguments, dict) else {}))
+        return json.dumps(handler(user_id, arguments if isinstance(arguments, dict) else {}))
     except (ValueError, TypeError):
         return json.dumps({"error": "Invalid tool arguments"})
 
 
-def run_analytics(db: Session, user_id: str, question: Optional[str] = None) -> AnalyticsResponseDto:
+def run_analytics(user_id: str, question: Optional[str] = None) -> AnalyticsResponseDto:
     client = OpenAI(api_key=_load_api_key(), timeout=60)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     messages: list[Any] = [
@@ -364,7 +340,7 @@ def run_analytics(db: Session, user_id: str, question: Optional[str] = None) -> 
                     {
                         "role": "tool",
                         "tool_call_id": call.id,
-                        "content": _run_tool(db, user_id, call.function.name, call.function.arguments),
+                        "content": _run_tool(user_id, call.function.name, call.function.arguments),
                     }
                 )
         else:
@@ -418,41 +394,40 @@ SESSION_RESULT_SCHEMA = {
 }
 
 
-def _session_metrics(record: TrainingSessionRecord, samples: list[dict], end: int) -> dict:
+def _session_metrics(record: Dict[str, Any], samples: list[dict], end: int) -> dict:
     bpms = [s["bpm"] for s in samples]
-    peak = max(bpms) if bpms else record.max_bpm
+    peak = max(bpms) if bpms else record.get("maxBpm")
     peak_sample = next((s for s in samples if s["bpm"] == peak), None)
 
-    # Compares the first and last thirds, so very short recordings are skipped.
+    start_time = record.get("startTime", 0)
     drift = None
     if len(samples) >= 6:
         third = len(samples) // 3
         drift = round(sum(bpms[-third:]) / third - sum(bpms[:third]) / third)
 
     return {
-        "startedAt": _iso(record.start_time),
-        "durationMinutes": round((end - record.start_time) / 60000, 1) if end > record.start_time else None,
-        "avgBpm": round(sum(bpms) / len(bpms)) if bpms else record.avg_bpm,
-        "minBpm": min(bpms) if bpms else record.min_bpm,
+        "startedAt": _iso(start_time),
+        "durationMinutes": round((end - start_time) / 60000, 1) if end > start_time else None,
+        "avgBpm": round(sum(bpms) / len(bpms)) if bpms else record.get("avgBpm"),
+        "minBpm": min(bpms) if bpms else record.get("minBpm"),
         "peakBpm": peak,
-        "peakAtMinute": round((peak_sample["timestamp"] - record.start_time) / 60000, 1) if peak_sample else None,
+        "peakAtMinute": round((peak_sample["timestamp"] - start_time) / 60000, 1) if peak_sample else None,
         "heartRateDriftBpm": drift,
         "heartRateSamples": len(samples),
     }
 
 
-def run_session_analysis(db: Session, user_id: str, session_id: str) -> SessionAnalysisResponseDto:
-    record = (
-        db.query(TrainingSessionRecord)
-        .filter(TrainingSessionRecord.id == session_id, TrainingSessionRecord.user_id == user_id)
-        .first()
-    )
+def run_session_analysis(user_id: str, session_id: str) -> SessionAnalysisResponseDto:
+    record = firestore_db.get_session_by_id(user_id, session_id)
     if record is None:
         raise SessionNotFound()
 
-    samples = _load_samples(record)
-    end = record.end_time or (samples[-1]["timestamp"] if samples else record.start_time)
-    windows = _session_windows(_get_plan(db, user_id), record.start_time, end, samples)
+    samples = record.get("samples", [])
+    start_time = record.get("startTime", 0)
+    end = record.get("endTime") or (samples[-1]["timestamp"] if samples else start_time)
+
+    plan = firestore_db.get_workout_plan(user_id)
+    windows = _session_windows(plan, start_time, end, samples)
     if not samples and not windows:
         raise NothingToAnalyse()
 
@@ -488,7 +463,6 @@ def run_session_analysis(db: Session, user_id: str, session_id: str) -> SessionA
     except (ValueError, TypeError, KeyError):
         raise AnalyticsFailed("The analytics provider returned an unreadable result") from None
 
-    # Keep only analyses for workouts that were actually sent, one per position.
     analyses: dict[int, str] = {}
     for item in raw_workouts if isinstance(raw_workouts, list) else []:
         position, text = item.get("position"), str(item.get("analysis", "")).strip()
@@ -496,7 +470,7 @@ def run_session_analysis(db: Session, user_id: str, session_id: str) -> SessionA
             analyses[position] = text
 
     return SessionAnalysisResponseDto(
-        sessionId=record.id,
+        sessionId=record.get("id", session_id),
         summary=summary,
         workouts=[
             WorkoutAnalysisDto(

@@ -1,4 +1,14 @@
 *
-!app.yaml
+!Dockerfile
+!nginx.conf
+!package*.json
+!src/
+!src/**
+!public/
+!public/**
+!index.html
+!vite.config.ts
+!tsconfig*.json
+!.env*
 !dist/
 !dist/**

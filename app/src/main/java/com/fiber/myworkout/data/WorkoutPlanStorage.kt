@@ -8,7 +8,7 @@ class WorkoutPlanStorage(context: Context) {
     private val gson = Gson()
 
     companion object {
-        const val DEFAULT_PRODUCTION_SERVER_URL = "https://your-app-engine-url.appspot.com"
+        const val DEFAULT_PRODUCTION_SERVER_URL = "https://your-api-service-url.run.app"
         const val DEFAULT_LOCAL_DEBUG_SERVER_URL = "http://127.0.0.1:8000"
 
         private const val KEY_WORKOUT_PLAN = "saved_workout_plan_json"
@@ -85,11 +85,15 @@ class WorkoutPlanStorage(context: Context) {
     }
 
     fun loadRemoteServerUrl(): String {
-        return if (loadUseLocalDebugServer()) {
-            loadCustomDebugServerUrl()
-        } else {
-            DEFAULT_PRODUCTION_SERVER_URL
+        if (loadUseLocalDebugServer()) {
+            return loadCustomDebugServerUrl()
         }
+        val saved = prefs.getString(KEY_REMOTE_SERVER_URL, null)
+        if (saved == null || saved.contains("appspot.com") || saved.contains("10.0.2.2") || saved.contains("127.0.0.1") || saved.contains("10.0.0.5")) {
+            saveRemoteServerUrl(DEFAULT_PRODUCTION_SERVER_URL)
+            return DEFAULT_PRODUCTION_SERVER_URL
+        }
+        return saved
     }
 
     fun saveDaysPerWeek(days: Int) {

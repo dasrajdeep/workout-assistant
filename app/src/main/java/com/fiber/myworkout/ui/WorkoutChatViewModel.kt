@@ -399,10 +399,16 @@ class WorkoutChatViewModel(
                     )
                 }
             }.onFailure { err ->
+                val errorMsg = err.localizedMessage ?: "Network error"
+                val displayMsg = if (errorMsg.contains("403", ignoreCase = true)) {
+                    "Sync denied: Account is not on the authorized whitelist"
+                } else {
+                    "Sync failed: $errorMsg"
+                }
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
-                        lastSyncStatus = "Sync failed: ${err.localizedMessage ?: "Network error"}"
+                        lastSyncStatus = displayMsg
                     )
                 }
             }

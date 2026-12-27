@@ -1,26 +1,14 @@
-import json
 import os
 import time
-from typing import List
+from typing import List, Optional
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import text
-from sqlalchemy.orm import Session
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token as google_id_token
 
 import analytics_agent
-
-from database import engine, get_db
-from models import (
-    Base,
-    WorkoutPlanRecord,
-    WorkoutDayRecord,
-    ExerciseItemRecord,
-    TrainingSessionRecord,
-    EquipmentConfigRecord
-)
+import firestore_db
 from schemas import (
     AnalyticsRequest,
     AnalyticsResponseDto,
@@ -35,17 +23,13 @@ from schemas import (
     TrainingSessionDto
 )
 
-# Production runs init_db.py once instead, so concurrent instances do not race on DDL.
-if os.getenv("AUTO_CREATE_TABLES", "1") == "1":
-    Base.metadata.create_all(bind=engine)
-
 app = FastAPI(
     title="Home Calisthenics Coach Sync Service",
-    description="Backend API for synchronizing workout routines, equipment configurations, and Garmin HRM telemetry.",
-    version="1.0.0"
+    description="Backend API for synchronizing workout routines, equipment configurations, and Garmin HRM telemetry with Firestore.",
+    version="2.0.0"
 )
 
-# Auth uses a bearer header, not cookies, so credentials stay off; the default allows any origin for local development.
+# CORS configuration
 ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "*").split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -55,18 +39,29 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-# The Android app and the dashboard sign in with different OAuth clients, so several audiences are accepted.
+# The Android app and web dashboard OAuth Client IDs
 GOOGLE_CLIENT_IDS = [
     client_id.strip()
     for client_id in os.getenv("GOOGLE_CLIENT_IDS", os.getenv("GOOGLE_CLIENT_ID", "")).split(",")
     if client_id.strip()
 ]
+
+# User Whitelist Configuration (case-insensitive email matching)
+ALLOWED_USERS = set(
+    email.strip().lower()
+    for email in os.getenv("ALLOWED_USERS", "you@example.com").split(",")
+    if email.strip()
+)
+
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_authenticated_google_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ):
+    """
+    Validates Google OAuth ID token and strictly checks if user is on the ALLOWED_USERS whitelist.
+    """
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -97,13 +92,32 @@ def get_authenticated_google_user(
             detail="Google credential verification is temporarily unavailable",
         ) from exc
 
-    if not claims.get("email") or claims.get("email_verified") is not True:
+    email = claims.get("email")
+    if not email or claims.get("email_verified") is not True:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Google account is missing a verified identity",
+            detail="Google account is missing a verified email identity",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    # Whitelist Access Control Check
+    if ALLOWED_USERS and email.strip().lower() not in ALLOWED_USERS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: Account '{email}' is not authorized to use this service.",
+        )
+
     return claims
+
+
+@app.get("/health", status_code=status.HTTP_200_OK)
+def health_check():
+    """Unauthenticated health probe for Cloud Run container lifecycle checks."""
+    return {
+        "status": "healthy",
+        "service": "Home Calisthenics Coach API (Cloud Run + Firestore)",
+        "timestamp": int(time.time() * 1000)
+    }
 
 
 @app.get("/api/auth/me")
@@ -114,255 +128,167 @@ def get_authenticated_profile(user: dict = Depends(get_authenticated_google_user
         "picture": user.get("picture", ""),
     }
 
-@app.get("/health", status_code=status.HTTP_200_OK)
-def health_check():
-    return {"status": "healthy", "service": "Home Calisthenics Coach API", "timestamp": int(time.time() * 1000)}
-
-@app.get("/health/db")
-def database_health(db: Session = Depends(get_db)):
-    try:
-        db.execute(text("SELECT 1"))
-    except Exception:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable") from None
-    return {"status": "healthy"}
 
 @app.post("/api/sync", response_model=SyncResponseDto)
 def sync_data(
     payload: SyncPayloadDto,
     user: dict = Depends(get_authenticated_google_user),
-    db: Session = Depends(get_db),
 ):
     """
-    Bidirectional sync endpoint:
+    Bidirectional sync endpoint with Cloud Firestore:
     1. Ingests client plan, settings, and heart rate sessions.
-    2. Persists them into relational SQL tables.
-    3. Returns the latest authoritative state back to the Android client.
+    2. Persists them into Firestore document collections under users/{email}.
+    3. Returns authoritative state back to the Android client.
     """
     now_ms = int(time.time() * 1000)
-    user_id = user["email"]  # payload.userId is ignored: the owner comes from the verified token.
+    user_id = user["email"].strip().lower()
 
     # 1. Sync Workout Plan
     if payload.workoutPlan:
-        plan_dto = payload.workoutPlan
-        plan_id = f"plan_{user_id}"
-
-        # Delete existing plan days/exercises and replace with incoming authoritative plan
-        existing_plan = db.query(WorkoutPlanRecord).filter(WorkoutPlanRecord.id == plan_id).first()
-        if not existing_plan:
-            existing_plan = WorkoutPlanRecord(id=plan_id, user_id=user_id)
-            db.add(existing_plan)
-
-        existing_plan.title = plan_dto.title
-        existing_plan.subtitle = plan_dto.subtitle or ""
-        existing_plan.coach_tips = plan_dto.coachTips or ""
-        existing_plan.days_per_week = payload.daysPerWeek or 3
-        existing_plan.reset_day_of_week = payload.resetDayOfWeek or "Monday"
-        existing_plan.updated_at = now_ms
-
-        # Cleanly wipe existing days & exercises for this plan before inserting fresh state
-        day_pks = [d.pk for d in db.query(WorkoutDayRecord.pk).filter(WorkoutDayRecord.plan_id == plan_id).all()]
-        if day_pks:
-            db.query(ExerciseItemRecord).filter(ExerciseItemRecord.day_pk.in_(day_pks)).delete(synchronize_session=False)
-            db.query(WorkoutDayRecord).filter(WorkoutDayRecord.plan_id == plan_id).delete(synchronize_session=False)
-        db.flush()
-
-        for day_dto in plan_dto.days:
-            day_record = WorkoutDayRecord(
-                id=day_dto.id,
-                plan_id=plan_id,
-                day_title=day_dto.dayTitle,
-                focus=day_dto.focus or "",
-                is_expanded=day_dto.isExpanded if day_dto.isExpanded is not None else True
-            )
-            db.add(day_record)
-            db.flush() # Populate day_record.pk
-
-            for ex_dto in day_dto.exercises:
-                ex_record = ExerciseItemRecord(
-                    id=ex_dto.id,
-                    day_pk=day_record.pk,
-                    day_id=day_dto.id,
-                    name=ex_dto.name,
-                    sets=ex_dto.sets,
-                    reps=ex_dto.reps,
-                    equipment=ex_dto.equipment,
-                    notes=ex_dto.notes or "",
-                    is_completed=ex_dto.isCompleted or False,
-                    completed_at_timestamp=ex_dto.completedAtTimestamp
-                )
-                db.add(ex_record)
+        plan_dict = payload.workoutPlan.model_dump()
+        firestore_db.save_workout_plan(
+            user_id=user_id,
+            plan_data=plan_dict,
+            days_per_week=payload.daysPerWeek or 3,
+            reset_day_of_week=payload.resetDayOfWeek or "Monday",
+            updated_at=now_ms
+        )
 
     # 2. Sync Equipment Configuration
     if payload.equipmentConfig:
-        eq_dto = payload.equipmentConfig
-        eq_record = db.query(EquipmentConfigRecord).filter(EquipmentConfigRecord.user_id == user_id).first()
-        if not eq_record:
-            eq_record = EquipmentConfigRecord(user_id=user_id)
-            db.add(eq_record)
+        config_dict = payload.equipmentConfig.model_dump()
+        firestore_db.save_equipment_config(
+            user_id=user_id,
+            config_data=config_dict,
+            updated_at=now_ms
+        )
 
-        eq_record.has_resistance_bands = eq_dto.hasResistanceBands
-        eq_record.has_base_bar = eq_dto.hasBaseBar
-        eq_record.has_base_blocks = eq_dto.hasBaseBlocks
-        eq_record.updated_at = now_ms
-
-    # 3. Ingest Training Sessions with Garmin HRM Telemetry
+    # 3. Ingest Training Sessions
     synced_sessions_count = 0
     if payload.trainingSessions:
-        for session_dto in payload.trainingSessions:
-            existing_sess = db.query(TrainingSessionRecord).filter(TrainingSessionRecord.id == session_dto.id).first()
-            if not existing_sess:
-                bpms = [s.bpm for s in session_dto.samples]
-                avg_bpm = int(sum(bpms) / len(bpms)) if bpms else None
-                max_bpm = max(bpms) if bpms else None
-                min_bpm = min(bpms) if bpms else None
-                samples_json = json.dumps([{"timestamp": s.timestamp, "bpm": s.bpm} for s in session_dto.samples])
+        sessions_list = [s.model_dump() for s in payload.trainingSessions]
+        synced_sessions_count = firestore_db.save_training_sessions(
+            user_id=user_id,
+            sessions_data=sessions_list,
+            created_at=now_ms
+        )
 
-                new_sess = TrainingSessionRecord(
-                    id=session_dto.id,
-                    user_id=user_id,
-                    start_time=session_dto.startTime,
-                    end_time=session_dto.endTime,
-                    avg_bpm=avg_bpm,
-                    max_bpm=max_bpm,
-                    min_bpm=min_bpm,
-                    sample_count=len(session_dto.samples),
-                    samples_json=samples_json,
-                    created_at=now_ms
-                )
-                db.add(new_sess)
-                synced_sessions_count += 1
-
-    db.commit()
-
-    # Query back the latest state to return to client
-    current_plan_record = db.query(WorkoutPlanRecord).filter(WorkoutPlanRecord.user_id == user_id).first()
+    # Fetch updated state from Firestore
+    current_plan_data = firestore_db.get_workout_plan(user_id)
     return_plan = None
-    if current_plan_record:
+    if current_plan_data:
         days_dto = []
-        for day in current_plan_record.days:
+        for day in current_plan_data.get("days", []):
             exercises_dto = [
                 ExerciseItemDto(
-                    id=ex.id,
-                    name=ex.name,
-                    sets=ex.sets,
-                    reps=ex.reps,
-                    equipment=ex.equipment,
-                    notes=ex.notes,
-                    isCompleted=ex.is_completed,
-                    completedAtTimestamp=ex.completed_at_timestamp
+                    id=ex.get("id", ""),
+                    name=ex.get("name", ""),
+                    sets=ex.get("sets", ""),
+                    reps=ex.get("reps", ""),
+                    equipment=ex.get("equipment", ""),
+                    notes=ex.get("notes", ""),
+                    isCompleted=ex.get("isCompleted", False),
+                    completedAtTimestamp=ex.get("completedAtTimestamp")
                 )
-                for ex in day.exercises
+                for ex in day.get("exercises", [])
             ]
             days_dto.append(
                 WorkoutDayDto(
-                    id=day.id,
-                    dayTitle=day.day_title,
-                    focus=day.focus,
-                    isExpanded=day.is_expanded,
+                    id=day.get("id", ""),
+                    dayTitle=day.get("dayTitle", ""),
+                    focus=day.get("focus", ""),
+                    isExpanded=day.get("isExpanded", True),
                     exercises=exercises_dto
                 )
             )
-
         return_plan = WorkoutPlanDto(
-            title=current_plan_record.title,
-            subtitle=current_plan_record.subtitle,
-            coachTips=current_plan_record.coach_tips,
+            title=current_plan_data.get("title", ""),
+            subtitle=current_plan_data.get("subtitle", ""),
+            coachTips=current_plan_data.get("coachTips", ""),
             days=days_dto
         )
 
-    current_eq = db.query(EquipmentConfigRecord).filter(EquipmentConfigRecord.user_id == user_id).first()
+    current_eq_data = firestore_db.get_equipment_config(user_id)
     return_eq = None
-    if current_eq:
+    if current_eq_data:
         return_eq = EquipmentConfigDto(
-            hasResistanceBands=current_eq.has_resistance_bands,
-            hasBaseBar=current_eq.has_base_bar,
-            hasBaseBlocks=current_eq.has_base_blocks
+            hasResistanceBands=current_eq_data.get("hasResistanceBands", True),
+            hasBaseBar=current_eq_data.get("hasBaseBar", True),
+            hasBaseBlocks=current_eq_data.get("hasBaseBlocks", True)
         )
 
-    # Fetch full history of user's training sessions from the database
-    all_sess_records = db.query(TrainingSessionRecord).filter(
-        TrainingSessionRecord.user_id == user_id
-    ).order_by(TrainingSessionRecord.start_time.desc()).all()
-
-    all_sessions_dto = []
-    for s_rec in all_sess_records:
-        samples_list = []
-        if s_rec.samples_json:
-            try:
-                raw_samples = json.loads(s_rec.samples_json)
-                samples_list = [
-                    {"timestamp": s.get("timestamp", 0), "bpm": s.get("bpm", 0)}
-                    for s in raw_samples
-                ]
-            except Exception:
-                pass
-        all_sessions_dto.append(
-            TrainingSessionDto(
-                id=s_rec.id,
-                startTime=s_rec.start_time,
-                endTime=s_rec.end_time,
-                samples=samples_list
-            )
+    all_sessions_records = firestore_db.get_training_sessions(user_id, limit=50)
+    all_sessions_dto = [
+        TrainingSessionDto(
+            id=s.get("id", ""),
+            startTime=s.get("startTime", 0),
+            endTime=s.get("endTime"),
+            samples=[
+                {"timestamp": smp.get("timestamp", 0), "bpm": smp.get("bpm", 0)}
+                for smp in s.get("samples", [])
+                if isinstance(smp, dict)
+            ]
         )
+        for s in all_sessions_records
+    ]
 
     return SyncResponseDto(
         status="success",
         serverTimestamp=now_ms,
         workoutPlan=return_plan,
         equipmentConfig=return_eq,
-        daysPerWeek=current_plan_record.days_per_week if current_plan_record else 3,
-        resetDayOfWeek=current_plan_record.reset_day_of_week if current_plan_record else "Monday",
+        daysPerWeek=current_plan_data.get("daysPerWeek", 3) if current_plan_data else 3,
+        resetDayOfWeek=current_plan_data.get("resetDayOfWeek", "Monday") if current_plan_data else "Monday",
         totalSyncedSessions=synced_sessions_count,
         allSessions=all_sessions_dto
     )
 
+
 @app.get("/api/state", response_model=SyncResponseDto)
 def get_user_state(
     user: dict = Depends(get_authenticated_google_user),
-    db: Session = Depends(get_db),
 ):
-    """Return the saved workout plan and equipment settings without mutating state."""
-    user_id = user["email"]
-    plan_record = db.query(WorkoutPlanRecord).filter(WorkoutPlanRecord.user_id == user_id).first()
+    """Return the saved workout plan and equipment settings from Firestore."""
+    user_id = user["email"].strip().lower()
+    plan_data = firestore_db.get_workout_plan(user_id)
     workout_plan = None
-    if plan_record:
+    if plan_data:
+        days_dto = [
+            WorkoutDayDto(
+                id=day.get("id", ""),
+                dayTitle=day.get("dayTitle", ""),
+                focus=day.get("focus", ""),
+                isExpanded=day.get("isExpanded", True),
+                exercises=[
+                    ExerciseItemDto(
+                        id=ex.get("id", ""),
+                        name=ex.get("name", ""),
+                        sets=ex.get("sets", ""),
+                        reps=ex.get("reps", ""),
+                        equipment=ex.get("equipment", ""),
+                        notes=ex.get("notes", ""),
+                        isCompleted=ex.get("isCompleted", False),
+                        completedAtTimestamp=ex.get("completedAtTimestamp"),
+                    )
+                    for ex in day.get("exercises", [])
+                ],
+            )
+            for day in plan_data.get("days", [])
+        ]
         workout_plan = WorkoutPlanDto(
-            title=plan_record.title,
-            subtitle=plan_record.subtitle,
-            coachTips=plan_record.coach_tips,
-            days=[
-                WorkoutDayDto(
-                    id=day.id,
-                    dayTitle=day.day_title,
-                    focus=day.focus,
-                    isExpanded=day.is_expanded,
-                    exercises=[
-                        ExerciseItemDto(
-                            id=exercise.id,
-                            name=exercise.name,
-                            sets=exercise.sets,
-                            reps=exercise.reps,
-                            equipment=exercise.equipment,
-                            notes=exercise.notes,
-                            isCompleted=exercise.is_completed,
-                            completedAtTimestamp=exercise.completed_at_timestamp,
-                        )
-                        for exercise in day.exercises
-                    ],
-                )
-                for day in plan_record.days
-            ],
+            title=plan_data.get("title", ""),
+            subtitle=plan_data.get("subtitle", ""),
+            coachTips=plan_data.get("coachTips", ""),
+            days=days_dto
         )
 
-    equipment_record = db.query(EquipmentConfigRecord).filter(
-        EquipmentConfigRecord.user_id == user_id
-    ).first()
+    eq_data = firestore_db.get_equipment_config(user_id)
     equipment_config = None
-    if equipment_record:
+    if eq_data:
         equipment_config = EquipmentConfigDto(
-            hasResistanceBands=equipment_record.has_resistance_bands,
-            hasBaseBar=equipment_record.has_base_bar,
-            hasBaseBlocks=equipment_record.has_base_blocks,
+            hasResistanceBands=eq_data.get("hasResistanceBands", True),
+            hasBaseBar=eq_data.get("hasBaseBar", True),
+            hasBaseBlocks=eq_data.get("hasBaseBlocks", True),
         )
 
     return SyncResponseDto(
@@ -370,44 +296,19 @@ def get_user_state(
         serverTimestamp=int(time.time() * 1000),
         workoutPlan=workout_plan,
         equipmentConfig=equipment_config,
-        daysPerWeek=plan_record.days_per_week if plan_record else 3,
-        resetDayOfWeek=plan_record.reset_day_of_week if plan_record else "Monday",
+        daysPerWeek=plan_data.get("daysPerWeek", 3) if plan_data else 3,
+        resetDayOfWeek=plan_data.get("resetDayOfWeek", "Monday") if plan_data else "Monday",
     )
 
 
 @app.get("/api/sessions", response_model=List[dict])
 def get_user_sessions(
     user: dict = Depends(get_authenticated_google_user),
-    db: Session = Depends(get_db),
 ):
-    """Retrieve full history of recorded training sessions with heart rate metrics"""
-    user_id = user["email"]
-    records = db.query(TrainingSessionRecord).filter(
-        TrainingSessionRecord.user_id == user_id
-    ).order_by(TrainingSessionRecord.start_time.desc()).all()
-
-    sessions = []
-    for record in records:
-        samples = []
-        if record.samples_json:
-            try:
-                samples = json.loads(record.samples_json)
-            except (json.JSONDecodeError, TypeError):
-                samples = []
-        sessions.append(
-            {
-                "id": record.id,
-                "startTime": record.start_time,
-                "endTime": record.end_time,
-                "avgBpm": record.avg_bpm,
-                "maxBpm": record.max_bpm,
-                "minBpm": record.min_bpm,
-                "sampleCount": record.sample_count,
-                "createdAt": record.created_at,
-                "samples": samples,
-            }
-        )
-    return sessions
+    """Retrieve history of recorded training sessions with heart rate metrics from Firestore"""
+    user_id = user["email"].strip().lower()
+    records = firestore_db.get_training_sessions(user_id, limit=50)
+    return records
 
 
 ANALYTICS_COOLDOWN_SECONDS = 10
@@ -430,14 +331,13 @@ def _enforce_analytics_cooldown(user_id: str) -> None:
 def run_user_analytics(
     request: AnalyticsRequest,
     user: dict = Depends(get_authenticated_google_user),
-    db: Session = Depends(get_db),
 ):
-    """Run the OpenAI analytics agent over the signed-in user's own data."""
-    user_id = user["email"]
+    """Run the OpenAI analytics agent over the signed-in user's own data in Firestore."""
+    user_id = user["email"].strip().lower()
     _enforce_analytics_cooldown(user_id)
 
     try:
-        return analytics_agent.run_analytics(db, user_id, request.question)
+        return analytics_agent.run_analytics(user_id, request.question)
     except analytics_agent.AnalyticsUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
     except analytics_agent.AnalyticsFailed as exc:
@@ -448,14 +348,13 @@ def run_user_analytics(
 def run_session_analytics(
     request: SessionAnalysisRequest,
     user: dict = Depends(get_authenticated_google_user),
-    db: Session = Depends(get_db),
 ):
     """Summarise one of the signed-in user's sessions and analyse each workout in it."""
-    user_id = user["email"]
+    user_id = user["email"].strip().lower()
     _enforce_analytics_cooldown(user_id)
 
     try:
-        return analytics_agent.run_session_analysis(db, user_id, request.sessionId)
+        return analytics_agent.run_session_analysis(user_id, request.sessionId)
     except analytics_agent.SessionNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found") from None
     except analytics_agent.NothingToAnalyse:

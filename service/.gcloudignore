@@ -5,8 +5,8 @@ client_secret_*.json
 __pycache__/
 *.pyc
 workout_data.db
-Dockerfile
 docker-compose.yml
 .dockerignore
+*.sql
 migrations/
 README.md
