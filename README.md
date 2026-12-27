@@ -26,7 +26,6 @@ MyWorkout/
   - FastAPI service backed by **Google Cloud Firestore** (`users/{email}/...`).
   - Google OAuth ID token verification with configurable email whitelist (`ALLOWED_USERS`).
   - OpenAI-powered analytics agent (`analytics_agent.py`) for answering natural-language training questions and analyzing individual workout sessions.
-  - One-time migration utilities for moving legacy PostgreSQL / Cloud SQL data into Firestore.
 - **Web Dashboard (`ui/`)**
   - React 19 + TypeScript + Vite + Recharts single-page application served via Nginx on Cloud Run.
   - Google Identity Services sign-in.
@@ -91,9 +90,3 @@ Deploy both the backend API (`myworkout-api`) and web dashboard (`myworkout-ui`)
 Or deploy each service independently:
 - **Backend**: `service/deploy.ps1` (Windows) or `service/deploy.sh` (Bash) — configures required GCP APIs, Firestore, IAM bindings, environment variables from `service/env.yaml`, and binds `OPENAI_API_KEY` from Secret Manager (`your-openai-secret-name:latest`).
 - **Web UI**: `ui/deploy.ps1` (Windows) or `ui/deploy.sh` (Bash) — builds production assets with Vite and deploys the Nginx container to Cloud Run.
-
-### Migrating Legacy PostgreSQL Data to Firestore
-
-If migrating existing data from Cloud SQL / PostgreSQL into Firestore, see:
-- `service/migrate_database.ps1` and `service/migrate_sql_to_firestore.py` (live SQL connection)
-- `service/migrate_sql_dump_to_firestore.py` (direct import from a PostgreSQL `.sql` dump)
