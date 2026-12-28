@@ -6,12 +6,13 @@ MyWorkout is a multi-platform home calisthenics coaching, workout tracking, and 
 
 ```text
 MyWorkout/
-├── app/                # Android app (Kotlin, Jetpack Compose, BLE HRM, Firebase)
-├── service/            # FastAPI sync & AI analytics backend (Cloud Run + Firestore)
-├── ui/                 # React 19 + TypeScript + Vite web dashboard (Cloud Run + Nginx)
-├── deploy-all.ps1      # Deploy both backend API and web dashboard to Google Cloud Run
-├── build.gradle.kts    # Root Gradle configuration
-└── gradle/             # Version catalog (libs.versions.toml)
+├── app/                     # Android app (Kotlin, Jetpack Compose, BLE HRM, Firebase)
+├── service/                 # FastAPI sync & AI analytics backend (Cloud Run + Firestore)
+├── ui/                      # React 19 + TypeScript + Vite web dashboard (Cloud Run + Nginx)
+├── cloud.config.example.env # Template for local gitignored cloud.config.env
+├── deploy-all.ps1           # Deploy both backend API and web dashboard to Google Cloud Run
+├── build.gradle.kts         # Root Gradle configuration
+└── gradle/                  # Version catalog (libs.versions.toml)
 ```
 
 ## Key Features
@@ -45,23 +46,36 @@ All `/api/*` routes require a valid Google OAuth ID token in `Authorization: Bea
 | `POST` | `/api/analytics` | Runs the AI analytics agent over the user's workout and session data |
 | `POST` | `/api/analytics/session` | Generates a detailed AI analysis for a specific training session |
 
+## Cloud Configuration
+
+All environment-specific Google Cloud, Firestore, OAuth, and endpoint settings live in a single gitignored file at the repository root: `cloud.config.env`.
+
+1. Copy `cloud.config.example.env` to `cloud.config.env`:
+   ```bash
+   cp cloud.config.example.env cloud.config.env
+   ```
+2. Fill in your GCP project ID, region, Firestore database ID, Cloud Run service names, API URL, Google OAuth Web Client ID, allowed user emails, and CORS origins.
+
+Gradle (`app/`), Vite (`ui/`), Docker Compose (`service/`), and all Cloud Run deployment scripts read from `cloud.config.env` automatically.
+
 ## Local Development
 
 ### 1. Backend Service (`service/`)
 
-The local Compose stack runs the FastAPI service alongside the **Firestore Emulator**:
+The local Compose stack runs the FastAPI service alongside the **Firestore Emulator** using settings from `cloud.config.env`:
 
-1. Create `service/llm.json` from `service/llm.example.json` with your OpenAI API key for local analytics testing.
-2. Start the stack:
+1. Create `cloud.config.env` from `cloud.config.example.env`.
+2. Create `service/llm.json` from `service/llm.example.json` with your OpenAI API key for local analytics testing.
+3. Start the stack:
    ```bash
    cd service
    docker compose up -d --build
    ```
-3. The API is available at `http://localhost:8000` (Swagger UI at `http://localhost:8000/docs`, health check at `http://localhost:8000/health`), and the Firestore emulator listens on port `8085`.
+4. The API is available at `http://localhost:8000` (Swagger UI at `http://localhost:8000/docs`, health check at `http://localhost:8000/health`), and the Firestore emulator listens on port `8085`.
 
 ### 2. Web Dashboard (`ui/`)
 
-1. Configure local environment variables by copying `ui/.env.example` to `ui/.env.local` and setting `VITE_GOOGLE_CLIENT_ID` (and `VITE_API_BASE_URL` if targeting a local backend).
+1. Vite automatically falls back to `cloud.config.env`. To target a local backend instead, copy `ui/.env.example` to `ui/.env.local` and set `VITE_API_BASE_URL=http://localhost:8000`.
 2. Install dependencies and launch the Vite dev server:
    ```bash
    cd ui
@@ -72,21 +86,21 @@ The local Compose stack runs the FastAPI service alongside the **Firestore Emula
 
 ### 3. Android App (`app/`)
 
-1. Open the repository root in Android Studio, or build from the command line:
+1. Ensure `cloud.config.env` is configured at the repository root (Gradle injects `GOOGLE_CLIENT_ID` and `API_BASE_URL` into `BuildConfig`) and `app/google-services.json` is present for the Firebase / Google Services Gradle plugin.
+2. Open the repository root in Android Studio, or build from the command line:
    ```bash
    ./gradlew assembleDebug
    ```
-2. Ensure `app/google-services.json` is present for the Firebase / Google Services Gradle plugin.
-3. In the app settings, you can toggle between the Cloud Run production backend and a local debug server (`http://127.0.0.1:8000` via `adb reverse`).
+3. In the app settings, you can toggle between the configured production backend and a local debug server (`http://127.0.0.1:8000` via `adb reverse`).
 
 ## Deployment (Google Cloud Run)
 
-Deploy both the backend API (`myworkout-api`) and web dashboard (`myworkout-ui`) to Google Cloud Run (`us-west1`):
+Deploy both the backend API and web dashboard to Google Cloud Run using the settings in `cloud.config.env`:
 
 ```powershell
 ./deploy-all.ps1
 ```
 
 Or deploy each service independently:
-- **Backend**: `service/deploy.ps1` (Windows) or `service/deploy.sh` (Bash) — configures required GCP APIs, Firestore, IAM bindings, environment variables from `service/env.yaml`, and binds `OPENAI_API_KEY` from Secret Manager (`your-openai-secret-name:latest`).
-- **Web UI**: `ui/deploy.ps1` (Windows) or `ui/deploy.sh` (Bash) — builds production assets with Vite and deploys the Nginx container to Cloud Run.
+- **Backend**: `service/deploy.ps1` (Windows) or `service/deploy.sh` (Bash) — enables required GCP APIs, initializes Firestore, configures IAM bindings, generates runtime environment variables from `cloud.config.env`, and binds `OPENAI_API_KEY` from Secret Manager (`OPENAI_SECRET_NAME`).
+- **Web UI**: `ui/deploy.ps1` (Windows) or `ui/deploy.sh` (Bash) — builds production assets with Vite using `cloud.config.env` and deploys the Nginx container to Cloud Run.

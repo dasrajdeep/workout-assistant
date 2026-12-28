@@ -1,6 +1,8 @@
 llm.json
 llm.example.json
 .env*
+env.yaml
+app.yaml
 client_secret_*.json
 __pycache__/
 *.pyc

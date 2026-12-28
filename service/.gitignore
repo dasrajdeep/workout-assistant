@@ -2,4 +2,7 @@ llm.json
 __pycache__/
 workout_data.db
 /*.sql
+env.yaml
+.env.deploy.yaml
+app.yaml
 

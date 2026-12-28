@@ -8,7 +8,6 @@
 !public/**
 !index.html
 !vite.config.ts
+!loadCloudConfig.*
 !tsconfig*.json
-!.env*
-!dist/
-!dist/**
+!.env.production.local

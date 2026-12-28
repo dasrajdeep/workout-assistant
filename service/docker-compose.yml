@@ -7,12 +7,11 @@ services:
     restart: unless-stopped
     ports:
       - "8000:8080"
+    env_file:
+      - ../cloud.config.env
     environment:
       - PORT=8080
       - FIRESTORE_EMULATOR_HOST=firestore-emulator:8080
-      - GOOGLE_CLOUD_PROJECT=your-gcp-project-id
-      - ALLOWED_USERS=you@example.com
-      - GOOGLE_CLIENT_IDS=your-google-oauth-web-client-id.apps.googleusercontent.com
     volumes:
       - ./llm.json:/app/llm.json:ro
     depends_on:

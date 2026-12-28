@@ -16,8 +16,8 @@ def get_firestore_client() -> firestore.Client:
     """
     global _db_client
     if _db_client is None:
-        project_id = os.getenv("GOOGLE_CLOUD_PROJECT", os.getenv("GCP_PROJECT", "your-gcp-project-id"))
-        database_id = os.getenv("FIRESTORE_DATABASE", "your-firestore-database-id")
+        project_id = os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT")
+        database_id = os.getenv("FIRESTORE_DATABASE") or "(default)"
         try:
             # Check for explicitly supplied gcloud credentials or application default
             credentials = None

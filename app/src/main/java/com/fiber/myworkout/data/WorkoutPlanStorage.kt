@@ -1,6 +1,7 @@
 package com.fiber.myworkout.data
 
 import android.content.Context
+import com.fiber.myworkout.BuildConfig
 import com.google.gson.Gson
 
 class WorkoutPlanStorage(context: Context) {
@@ -8,7 +9,7 @@ class WorkoutPlanStorage(context: Context) {
     private val gson = Gson()
 
     companion object {
-        const val DEFAULT_PRODUCTION_SERVER_URL = "https://your-api-service-url.run.app"
+        val DEFAULT_PRODUCTION_SERVER_URL: String = BuildConfig.PRODUCTION_SERVER_URL
         const val DEFAULT_LOCAL_DEBUG_SERVER_URL = "http://127.0.0.1:8000"
 
         private const val KEY_WORKOUT_PLAN = "saved_workout_plan_json"

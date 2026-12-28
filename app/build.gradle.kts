@@ -18,6 +18,35 @@ val autoVersionCode = gitCommitCountProvider.getOrElse(1)
 val autoVersionName = "$baseSemanticVersion.$autoVersionCode"
 val commitHash = gitCommitHashProvider.getOrElse("dev")
 
+fun loadCloudConfig(): Map<String, String> {
+    val result = mutableMapOf<String, String>()
+    val configFile = rootProject.file("cloud.config.env")
+    if (configFile.isFile) {
+        configFile.readLines().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEach
+            val idx = line.indexOf('=')
+            if (idx <= 0) return@forEach
+            val key = line.substring(0, idx).trim()
+            var value = line.substring(idx + 1).trim()
+            if ((value.startsWith("\"") && value.endsWith("\"")) ||
+                (value.startsWith("'") && value.endsWith("'"))
+            ) {
+                value = value.substring(1, value.length - 1)
+            }
+            result[key] = value
+        }
+    }
+    return result
+}
+
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val cloudConfig = loadCloudConfig()
+val googleWebClientId = (cloudConfig["GOOGLE_CLIENT_ID"] ?: System.getenv("GOOGLE_CLIENT_ID") ?: "").trim()
+val productionServerUrl = (cloudConfig["API_BASE_URL"] ?: System.getenv("API_BASE_URL") ?: "").trim()
+
 android {
     namespace = "com.fiber.myworkout"
     compileSdk {
@@ -32,6 +61,9 @@ android {
         versionName = autoVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${escapeBuildConfigString(googleWebClientId)}\"")
+        buildConfigField("String", "PRODUCTION_SERVER_URL", "\"${escapeBuildConfigString(productionServerUrl)}\"")
     }
 
     buildTypes {
@@ -50,6 +82,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

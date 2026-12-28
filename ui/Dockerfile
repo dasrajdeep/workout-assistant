@@ -3,9 +3,10 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Ensure Vite build receives production environment variables
-ENV VITE_API_BASE_URL=https://your-api-service-url.run.app
-ENV VITE_GOOGLE_CLIENT_ID=your-google-oauth-web-client-id.apps.googleusercontent.com
+# Optional build args when building outside ui/deploy.{ps1,sh}.
+# Otherwise Vite reads the gitignored .env.production.local generated during deploy.
+ARG VITE_API_BASE_URL
+ARG VITE_GOOGLE_CLIENT_ID
 
 COPY package*.json ./
 RUN npm ci

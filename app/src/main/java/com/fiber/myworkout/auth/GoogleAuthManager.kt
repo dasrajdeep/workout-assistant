@@ -7,6 +7,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import com.fiber.myworkout.BuildConfig
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
@@ -24,8 +25,8 @@ data class UserProfile(
 class GoogleAuthManager(private val context: Context) {
     private val credentialManager = CredentialManager.create(context)
 
-    // Web Application Client ID from Google Cloud Console
-    private val webClientId = "your-google-oauth-web-client-id.apps.googleusercontent.com"
+    // Loaded at build time from gitignored cloud.config.env via BuildConfig
+    private val webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID
 
     suspend fun signInWithGoogle(): Result<UserProfile> = withContext(Dispatchers.IO) {
         requestProfile(filterByAuthorizedAccounts = false, autoSelect = false)
@@ -40,6 +41,12 @@ class GoogleAuthManager(private val context: Context) {
         filterByAuthorizedAccounts: Boolean,
         autoSelect: Boolean
     ): Result<UserProfile> {
+        if (webClientId.isBlank()) {
+            return Result.failure(
+                IllegalStateException("Google Web Client ID is not configured. Set GOOGLE_CLIENT_ID in cloud.config.env and rebuild.")
+            )
+        }
+
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(filterByAuthorizedAccounts)
             .setServerClientId(webClientId)

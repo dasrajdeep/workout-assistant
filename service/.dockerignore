@@ -2,3 +2,6 @@ llm.json
 __pycache__/
 *.pyc
 workout_data.db
+env.yaml
+.env.deploy.yaml
+app.yaml

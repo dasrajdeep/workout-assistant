@@ -17,3 +17,6 @@ local.properties
 **/node_modules/
 llm.json
 google-services.json
+cloud.config.env
+dispatch.yaml
+app.yaml

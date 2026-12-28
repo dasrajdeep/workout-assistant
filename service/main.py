@@ -49,7 +49,7 @@ GOOGLE_CLIENT_IDS = [
 # User Whitelist Configuration (case-insensitive email matching)
 ALLOWED_USERS = set(
     email.strip().lower()
-    for email in os.getenv("ALLOWED_USERS", "you@example.com").split(",")
+    for email in os.getenv("ALLOWED_USERS", "").split(",")
     if email.strip()
 )
 
@@ -100,8 +100,13 @@ def get_authenticated_google_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Whitelist Access Control Check
-    if ALLOWED_USERS and email.strip().lower() not in ALLOWED_USERS:
+    # Whitelist Access Control Check (fail closed if not configured)
+    if not ALLOWED_USERS:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="User allowlist is not configured on the service",
+        )
+    if email.strip().lower() not in ALLOWED_USERS:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access denied: Account '{email}' is not authorized to use this service.",
